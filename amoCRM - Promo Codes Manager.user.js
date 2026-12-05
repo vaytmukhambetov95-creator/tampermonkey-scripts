@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         amoCRM - Promo Codes & Bonus Manager
 // @namespace    http://tampermonkey.net/
-// @version      3.12.0
+// @version      3.12.1
 // @description  Управление промокодами, бонусными баллами, подарочными сертификатами и подписками в amoCRM: проверка, списание, аналитика кэшбека, применения промокодов и замен по флористам
 // @author       Вы
 // @match        https://*.amocrm.ru/*
@@ -332,7 +332,7 @@
             }
             #promo-codes-modal {
                 position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
-                width: min(960px, 94vw); max-height: 88vh;
+                width: min(1040px, 95vw); max-height: 88vh;
                 background: var(--pcx-surface);
                 border-radius: 18px;
                 box-shadow: 0 30px 80px rgba(16, 16, 28, 0.28);
@@ -361,17 +361,18 @@
             /* Вкладки */
             .pcx-tabs {
                 flex: 0 0 auto;
-                display: flex; justify-content: center; flex-wrap: wrap; gap: 4px; padding: 8px 16px;
+                display: flex; justify-content: safe center; flex-wrap: nowrap; gap: 2px; padding: 8px 12px;
                 border-bottom: 1px solid var(--pcx-border);
                 background: var(--pcx-surface); position: relative; z-index: 2;
                 box-shadow: 0 4px 10px rgba(18, 18, 30, 0.05);
-                overflow-x: auto;
+                overflow-x: auto; scrollbar-width: none;
             }
+            .pcx-tabs::-webkit-scrollbar { display: none; }
             .promo-tab {
                 flex: 0 0 auto;
-                height: 36px; padding: 0 14px;
+                height: 34px; padding: 0 10px;
                 border: none; border-radius: 9px; background: transparent;
-                font-size: 13.5px; font-weight: 600; letter-spacing: -0.01em;
+                font-size: 13px; font-weight: 600; letter-spacing: -0.01em;
                 color: var(--pcx-text-2); cursor: pointer; white-space: nowrap;
                 transition: background 0.15s ease, color 0.15s ease;
             }
@@ -7001,7 +7002,7 @@
         cmpStopPolling();
         container.innerHTML = '<div class="pcx-vx"><div class="pcx-vx-muted">Загружаю акции и права...</div></div>';
         try {
-            await loadLoyaltyMe(false);
+            await loadLoyaltyMe(true);
         } catch (err) {
             container.innerHTML = `<div class="pcx-vx">${vxNote('err', escHtml(err.message) + ' Проверьте токен во вкладке «Настройки».')}</div>`;
             return;
