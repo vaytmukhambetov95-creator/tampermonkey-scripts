@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         amoCRM - Promo Codes & Bonus Manager
 // @namespace    http://tampermonkey.net/
-// @version      3.11.0
+// @version      3.12.0
 // @description  Управление промокодами, бонусными баллами, подарочными сертификатами и подписками в amoCRM: проверка, списание, аналитика кэшбека, применения промокодов и замен по флористам
 // @author       Вы
 // @match        https://*.amocrm.ru/*
@@ -606,6 +606,33 @@
             @media (max-width: 640px) {
                 .pcx-vx-form, .pcx-vx-kv { grid-template-columns: 1fr; }
             }
+
+            /* ---------- Акции и рассылки (pcx-cmp) ---------- */
+            .pcx-cmp-thumbs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+            .pcx-cmp-thumb { position: relative; width: 76px; height: 76px; border-radius: 10px; overflow: hidden;
+                border: 1px solid var(--pcx-border); background: var(--pcx-surface-2); flex: 0 0 auto; }
+            .pcx-cmp-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+            #promo-codes-overlay .pcx-vx button.pcx-cmp-thumb__del {
+                position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; padding: 0 !important;
+                border-radius: 999px; background: rgba(22, 22, 26, 0.72); color: #FFFFFF;
+                border: none; font-size: 12px !important; font-weight: 700 !important; line-height: 22px; }
+            .pcx-cmp-channels { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+            .pcx-cmp-chan { padding: 12px; border: 1px solid var(--pcx-border); border-radius: 12px;
+                background: var(--pcx-surface); display: flex; flex-direction: column; gap: 8px; }
+            .pcx-cmp-chan__head { display: flex; align-items: center; justify-content: space-between; gap: 8px;
+                font-size: 13.5px; font-weight: 700; color: var(--pcx-text); }
+            .pcx-cmp-groups { max-height: 190px; overflow-y: auto; border: 1px solid var(--pcx-border);
+                border-radius: 10px; background: var(--pcx-surface-2); padding: 6px 8px; display: flex; flex-direction: column; gap: 4px; }
+            .pcx-cmp-group { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 500;
+                color: var(--pcx-text); cursor: pointer; padding: 3px 4px; border-radius: 6px; }
+            .pcx-cmp-group:hover { background: var(--pcx-surface); }
+            .pcx-cmp-group input[type="checkbox"] { width: 16px; height: 16px; flex: 0 0 16px; margin: 0; accent-color: var(--pcx-accent); }
+            .pcx-cmp-progress { height: 6px; border-radius: 999px; background: #EEEEF2; overflow: hidden; }
+            .pcx-cmp-progress__bar { height: 100%; background: var(--pcx-accent); transition: width 0.25s ease; }
+            .pcx-cmp-pre { white-space: pre-wrap; word-break: break-word; font-size: 13px; line-height: 1.45; color: var(--pcx-text-2); margin: 0; }
+            .pcx-cmp-runs { display: flex; flex-direction: column; gap: 6px; }
+            .pcx-cmp-run { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+                padding: 8px 10px; background: var(--pcx-surface-2); border-radius: 10px; font-size: 12.5px; }
         `;
         document.head.appendChild(style);
     }
@@ -722,6 +749,7 @@
         { key: 'list', label: 'Промокоды' },
         { key: 'bonus', label: 'Бонусы' },
         { key: 'vouchers', label: 'Подписки и сертификаты' },
+        { key: 'campaigns', label: 'Акции и рассылки' },
         { key: 'add', label: 'Добавить промокод' },
         { key: 'analytics', label: 'Аналитика' },
         { key: 'settings', label: 'Настройки' }
@@ -768,6 +796,7 @@
     }
 
     function switchTab(tabName) {
+        if (tabName !== 'campaigns') cmpStopPolling();
         // Проверка прав администратора для вкладок "Добавить промокод" и "Аналитика"
         if ((tabName === 'add' || tabName === 'analytics') && !isAdminAuthorized) {
             showNotification('Доступ запрещён. Требуется авторизация администратора в разделе "Настройки"', 'warning');
@@ -790,6 +819,8 @@
             renderBonusTab(content);
         } else if (tabName === 'vouchers') {
             renderVouchersTab(content);
+        } else if (tabName === 'campaigns') {
+            renderCampaignsTab(content);
         } else if (tabName === 'analytics') {
             renderAnalyticsTab(content);
         } else if (tabName === 'settings') {
@@ -6675,6 +6706,1005 @@
         }
     }
 
+    // ---------- Акции и рассылки (pcx-cmp) ----------
+
+    let cmpSubtab = 'send';
+    let cmpList = [];
+    let cmpAudiences = null;
+    let cmpMediaUrls = new Map();
+    let cmpPollTimer = null;
+    let cmpSelectedStatsId = 0;
+    let cmpStatsCache = new Map();
+    let cmpRunStateByCamp = new Map();
+
+    function cmpStopPolling() {
+        if (cmpPollTimer) {
+            clearInterval(cmpPollTimer);
+            cmpPollTimer = null;
+        }
+    }
+
+    function cmpRunSelection(campId) {
+        if (!cmpRunStateByCamp.has(campId)) {
+            cmpRunStateByCamp.set(campId, {
+                vkGroups: new Set(),
+                vkFilter: '',
+                tgSegment: 'all',
+                useVK: true,
+                useTG: true,
+                useMAX: true
+            });
+        }
+        return cmpRunStateByCamp.get(campId);
+    }
+
+    async function loyaltyUploadMedia(campaignId, kind, file) {
+        const { url, token } = await getLoyaltySettings();
+        if (!token) throw new Error('Не задан токен доступа');
+        const fd = new FormData();
+        fd.append('kind', kind);
+        fd.append('file', file, file.name || 'photo.jpg');
+        return new Promise((resolve, reject) => {
+            GM.xmlHttpRequest({
+                method: 'POST',
+                url: `${url}/api/v1/campaigns/${campaignId}/media`,
+                headers: { 'Authorization': 'Bearer ' + token },
+                data: fd,
+                timeout: 60000,
+                onload: (res) => {
+                    let data = null;
+                    try { data = JSON.parse(res.responseText || 'null'); } catch (e) {}
+                    if (res.status >= 200 && res.status < 300 && data) {
+                        resolve(data);
+                        return;
+                    }
+                    const msg = (data && data.error && data.error.message) || `Ошибка загрузки фото (HTTP ${res.status})`;
+                    reject(new Error(msg));
+                },
+                onerror: () => reject(new Error('Нет связи с сервисом при загрузке фото')),
+                ontimeout: () => reject(new Error('Загрузка фото заняла слишком много времени'))
+            });
+        });
+    }
+
+    async function cmpFetchMediaBlob(mediaId) {
+        const { url, token } = await getLoyaltySettings();
+        if (!token) throw new Error('Не задан токен доступа');
+        return new Promise((resolve, reject) => {
+            GM.xmlHttpRequest({
+                method: 'GET',
+                url: `${url}/api/v1/campaign-media/${mediaId}`,
+                headers: { 'Authorization': 'Bearer ' + token },
+                responseType: 'blob',
+                timeout: 25000,
+                onload: (res) => {
+                    if (res.status === 200 && res.response) {
+                        resolve(res.response);
+                        return;
+                    }
+                    reject(new Error(`Не удалось загрузить фото (HTTP ${res.status})`));
+                },
+                onerror: () => reject(new Error('Нет связи при загрузке фото')),
+                ontimeout: () => reject(new Error('Таймаут загрузки фото'))
+            });
+        });
+    }
+
+    async function cmpGetMediaObjectUrl(mediaId) {
+        if (cmpMediaUrls.has(mediaId)) return cmpMediaUrls.get(mediaId);
+        const blob = await cmpFetchMediaBlob(mediaId);
+        const objUrl = URL.createObjectURL(blob);
+        cmpMediaUrls.set(mediaId, objUrl);
+        return objUrl;
+    }
+
+    function cmpHydrateImages(root) {
+        if (!root) return;
+        root.querySelectorAll('img[data-cmp-media]').forEach(img => {
+            const id = parseInt(img.dataset.cmpMedia, 10);
+            if (!id) return;
+            cmpGetMediaObjectUrl(id).then(u => {
+                if (img.isConnected) img.src = u;
+            }).catch(() => {});
+        });
+    }
+
+    function cmpSleep(ms) {
+        return new Promise(resolve => setTimeout(resolve, ms));
+    }
+
+    function cmpFindAttachButton() {
+        const selectors = [
+            'button[title*="прикрепить"]', 'button[title*="Прикрепить"]', 'button[title*="файл"]',
+            'label[for*="attach"]', '.feed-compose__attach', '.talks__attach-button', '.js-feed-compose-attach'
+        ];
+        for (const s of selectors) {
+            const el = document.querySelector(s);
+            if (el && el.offsetParent !== null) return el;
+        }
+        return null;
+    }
+
+    function cmpFindChatFileInput() {
+        const selectors = [
+            'input#note-edit-attach-filenew', 'input[id*="attach"]', 'input[name="UserFile"]',
+            'input[type="file"]', '.talks input[type="file"]', '[data-entity="talks"] input[type="file"]',
+            '.messenger input[type="file"]', '.feed-compose input[type="file"]'
+        ];
+        for (const s of selectors) {
+            const inputs = document.querySelectorAll(s);
+            for (const inp of inputs) return inp;
+        }
+        return null;
+    }
+
+    function cmpFindChatMessageInput() {
+        const selectors = [
+            'textarea[name="NOTE[PARAMS][TEXT]"]', 'textarea.feed-compose__message',
+            'textarea.note-edit-message', 'textarea.talks__message-input',
+            '.talks textarea', '[data-entity="talks"] textarea', '.messenger textarea',
+            '.talks__wrapper textarea', '.messenger__wrapper textarea', '.feed-compose textarea',
+            'textarea[placeholder*="сообщение"]', 'textarea[placeholder*="Сообщение"]',
+            'textarea[placeholder*="введите"]', 'div[contenteditable="true"]', '[contenteditable="true"][role="textbox"]'
+        ];
+        for (const s of selectors) {
+            const inputs = document.querySelectorAll(s);
+            for (const inp of inputs) {
+                if (inp.offsetParent !== null || inp.contentEditable === 'true') return inp;
+            }
+        }
+        return null;
+    }
+
+    function cmpFindChatSendButton() {
+        const selectors = [
+            'button.button-input-submit', 'button.feed-compose__send', 'button[type="submit"].talks__send',
+            '.talks button[type="submit"]', 'button.messenger-send', '.talks__send-button',
+            '.feed-compose button[type="submit"]', 'button.js-feed-compose-submit'
+        ];
+        for (const s of selectors) {
+            const btn = document.querySelector(s);
+            if (btn && btn.offsetParent !== null) return btn;
+        }
+        return null;
+    }
+
+    function cmpIsChatOpened() {
+        const inp = cmpFindChatMessageInput();
+        const send = cmpFindChatSendButton();
+        const att = cmpFindAttachButton();
+        if (inp && (send || att)) return true;
+        const chatSelectors = ['.feed-compose', '.feed-amojo_actions', '.widget_talks__wrapper', '[data-entity="talks"]', '.talks__wrapper', '.messenger__wrapper'];
+        for (const s of chatSelectors) {
+            const el = document.querySelector(s);
+            if (el && el.offsetParent !== null) {
+                const vis = el.querySelector('textarea, input[type="text"], [contenteditable="true"]');
+                if (vis && vis.offsetParent !== null) return true;
+            }
+        }
+        return false;
+    }
+
+    async function cmpTriggerChatSend() {
+        const sendBtn = cmpFindChatSendButton();
+        if (sendBtn && sendBtn.offsetParent !== null) {
+            sendBtn.click();
+            await cmpSleep(500);
+            return;
+        }
+        const msgInput = cmpFindChatMessageInput();
+        if (msgInput) {
+            msgInput.dispatchEvent(new KeyboardEvent('keydown', {
+                key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true
+            }));
+            await cmpSleep(500);
+        }
+    }
+
+    async function cmpSendFileToChat(blob, filename) {
+        const fileInput = cmpFindChatFileInput();
+        if (!fileInput) throw new Error('Не найден input загрузки файла в чате');
+        const file = new File([blob], filename || 'photo.jpg', { type: blob.type || 'image/jpeg' });
+        const dt = new DataTransfer();
+        dt.items.add(file);
+        fileInput.files = dt.files;
+        fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+        fileInput.dispatchEvent(new Event('input', { bubbles: true }));
+        await cmpSleep(1200);
+        await cmpTriggerChatSend();
+    }
+
+    async function cmpSendTextToChat(text) {
+        const msgInput = cmpFindChatMessageInput();
+        if (!msgInput) throw new Error('Не найдено поле ввода сообщения в чате');
+        msgInput.focus();
+        if (msgInput.contentEditable === 'true') {
+            msgInput.textContent = text;
+        } else {
+            msgInput.value = text;
+        }
+        msgInput.dispatchEvent(new Event('input', { bubbles: true }));
+        msgInput.dispatchEvent(new Event('change', { bubbles: true }));
+        await cmpSleep(150);
+        await cmpTriggerChatSend();
+    }
+
+    async function cmpApplyPromoToLead(leadId, camp) {
+        if (!leadId || !camp.promo_code) return false;
+        let enumId = camp.promo_amo_enum_id || 0;
+        if (!enumId) {
+            let item = findPromoEnumItem(camp.promo_code);
+            if (!item) {
+                await syncWithAmoCRM(true, true);
+                item = findPromoEnumItem(camp.promo_code);
+            }
+            if (!item) {
+                await addPromoCodeToAmoCRM(camp.promo_code);
+                item = findPromoEnumItem(camp.promo_code);
+            }
+            if (item) enumId = item.id;
+        }
+        if (!enumId) throw new Error(`Промокод «${camp.promo_code}» не найден в поле amoCRM`);
+        const res = await fetch(`${window.location.origin}/api/v4/leads/${leadId}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                custom_fields_values: [{ field_id: PROMO_FIELD_ID, values: [{ enum_id: enumId }] }]
+            })
+        });
+        if (!res.ok) throw new Error(`Ошибка записи промокода в сделку (HTTP ${res.status})`);
+        return true;
+    }
+
+    async function cmpSendToChat(camp) {
+        const media = camp.reply_media || [];
+        const replyText = String(camp.reply_text || '').trim();
+        if (!replyText && media.length === 0 && !camp.promo_code) {
+            showNotification('У этой акции нет текста или фото для отправки', 'warning');
+            return;
+        }
+        if ((replyText || media.length > 0) && !cmpIsChatOpened()) {
+            showNotification('Откройте чат в сделке перед отправкой', 'warning');
+            return;
+        }
+        const leadId = getCurrentLeadId();
+        let promoSet = false;
+        try {
+            if (camp.promo_code && leadId > 0) {
+                showNotification(`Ставлю промокод ${camp.promo_code}...`, 'info');
+                promoSet = await cmpApplyPromoToLead(leadId, camp);
+            }
+            if (replyText || media.length > 0) {
+                closePromoModal();
+                for (let i = 0; i < media.length; i++) {
+                    const m = media[i];
+                    showNotification(`Отправляю фото ${i + 1} из ${media.length}...`, 'info');
+                    const blob = await cmpFetchMediaBlob(m.id);
+                    await cmpSendFileToChat(blob, m.filename);
+                    if (i + 1 < media.length || replyText) await cmpSleep(1400);
+                }
+                if (replyText) {
+                    await cmpSendTextToChat(replyText);
+                }
+            }
+            await loyaltyRequest('POST', `/api/v1/campaigns/${camp.id}/manager-send`, {
+                lead_id: leadId,
+                promo_set: promoSet
+            }).catch(() => {});
+            showNotification(promoSet ? `Отправлено в чат, промокод ${camp.promo_code} проставлен` : 'Отправлено в чат', 'success');
+        } catch (err) {
+            showNotification('Ошибка: ' + err.message, 'error');
+        }
+    }
+
+    async function renderCampaignsTab(container) {
+        cmpStopPolling();
+        container.innerHTML = '<div class="pcx-vx"><div class="pcx-vx-muted">Загружаю акции и права...</div></div>';
+        try {
+            await loadLoyaltyMe(false);
+        } catch (err) {
+            container.innerHTML = `<div class="pcx-vx">${vxNote('err', escHtml(err.message) + ' Проверьте токен во вкладке «Настройки».')}</div>`;
+            return;
+        }
+        const isCampAdmin = canLoyalty('campaigns');
+        if (!isCampAdmin && cmpSubtab !== 'send') cmpSubtab = 'send';
+
+        const subtabs = [{ key: 'send', label: 'Отправить в чат' }];
+        if (isCampAdmin) {
+            subtabs.push({ key: 'manage', label: 'Рассылки и создание' });
+            subtabs.push({ key: 'stats', label: 'Статистика' });
+        }
+
+        container.innerHTML = `
+            <div class="pcx-vx">
+                <div class="pcx-vx-row pcx-vx-between">
+                    <div class="pcx-vx-pills pcx-vx-kinds" id="cmp-subtabs">
+                        ${subtabs.map(t => `<button class="pcx-vx-pill${t.key === cmpSubtab ? ' is-active' : ''}" data-cmp-tab="${t.key}">${t.label}</button>`).join('')}
+                    </div>
+                    <div class="pcx-vx-row">
+                        <button class="pcx-btn pcx-btn--secondary" id="cmp-refresh-btn">Обновить</button>
+                        ${isCampAdmin ? '<button class="pcx-btn pcx-btn--primary" id="cmp-new-btn">+ Новая акция</button>' : ''}
+                    </div>
+                </div>
+                <div id="cmp-panel"></div>
+            </div>`;
+
+        container.querySelectorAll('[data-cmp-tab]').forEach(btn => {
+            btn.onclick = () => {
+                cmpStopPolling();
+                cmpSubtab = btn.dataset.cmpTab;
+                container.querySelectorAll('[data-cmp-tab]').forEach(b => b.classList.toggle('is-active', b === btn));
+                renderCampaignsSubpanel(isCampAdmin);
+            };
+        });
+        document.getElementById('cmp-refresh-btn').onclick = () => renderCampaignsSubpanel(isCampAdmin, true);
+        const newBtn = document.getElementById('cmp-new-btn');
+        if (newBtn) newBtn.onclick = () => openCampaignEditorModal(null, () => renderCampaignsSubpanel(isCampAdmin, true));
+
+        await renderCampaignsSubpanel(isCampAdmin, false);
+    }
+
+    async function renderCampaignsSubpanel(isCampAdmin, forceRefresh = false) {
+        const panel = document.getElementById('cmp-panel');
+        if (!panel) return;
+        cmpStopPolling();
+        panel.innerHTML = '<div class="pcx-vx-muted">Загрузка...</div>';
+        try {
+            const statusParam = isCampAdmin ? 'all' : 'active';
+            const data = await loyaltyRequest('GET', `/api/v1/campaigns?status=${statusParam}`);
+            cmpList = data.campaigns || [];
+            if (isCampAdmin && (cmpSubtab === 'manage') && (!cmpAudiences || forceRefresh)) {
+                cmpAudiences = await loyaltyRequest('GET', `/api/v1/campaigns/audiences${forceRefresh ? '?refresh=1' : ''}`).catch(() => null);
+            }
+        } catch (err) {
+            panel.innerHTML = vxNote('err', escHtml(err.message));
+            return;
+        }
+
+        if (cmpSubtab === 'send') {
+            renderCampaignsSendPanel(panel);
+        } else if (cmpSubtab === 'manage') {
+            await renderCampaignsManagePanel(panel);
+        } else if (cmpSubtab === 'stats') {
+            await renderCampaignsStatsPanel(panel, forceRefresh);
+        }
+    }
+
+    function cmpStatusBadge(c) {
+        const map = { active: ['Активна', 'active'], draft: ['Черновик', 'exhausted'], archived: ['Архив', 'blocked'] };
+        const [label, cls] = map[c.status] || [c.status, 'exhausted'];
+        return `<span class="pcx-vx-badge pcx-vx-badge--${cls}">${label}</span>`;
+    }
+
+    function cmpRunStateBadge(st) {
+        const map = {
+            queued: ['В очереди', 'exhausted'],
+            running: ['Отправляется', 'active'],
+            done: ['Готово', 'active'],
+            cancelled: ['Остановлена', 'exhausted'],
+            failed: ['Ошибка', 'blocked']
+        };
+        const [label, cls] = map[st] || [st, 'exhausted'];
+        return `<span class="pcx-vx-badge pcx-vx-badge--${cls}">${label}</span>`;
+    }
+
+    function renderCampaignsSendPanel(panel) {
+        const active = cmpList.filter(c => c.status === 'active' && (!c.valid_until || c.valid_until >= new Date().toISOString().slice(0, 10)));
+        if (active.length === 0) {
+            panel.innerHTML = `<div class="pcx-vx-empty"><div class="pcx-vx-empty__title">Активных акций пока нет</div>
+                <div class="pcx-vx-empty__text">Когда администратор создаст акцию, её можно будет отправить клиенту отсюда в один клик</div></div>`;
+            return;
+        }
+        const leadId = getCurrentLeadId();
+        panel.innerHTML = `
+            <div class="pcx-vx-block">
+                <div class="pcx-vx-muted">${leadId ? `Сделка №${leadId}: нажмите кнопку на нужной акции, чтобы поставить промокод в сделку и отправить подборку в открытый чат.` : 'Откройте сделку с чатом, чтобы отправлять подборки клиентам.'}</div>
+                ${active.map(c => `
+                    <div class="pcx-vx-card">
+                        <div class="pcx-vx-card__head">
+                            <div>
+                                <div class="pcx-vx-action__title">${escHtml(c.title)}</div>
+                                <div class="pcx-vx-row" style="margin-top: 6px;">
+                                    ${c.promo_code ? `<span class="pcx-vx-badge pcx-vx-badge--active">Промокод: ${escHtml(c.promo_code)}</span>` : '<span class="pcx-vx-muted">Без промокода</span>'}
+                                    ${c.valid_until ? `<span class="pcx-vx-muted">до ${escHtml(vxPlanDate(c.valid_until))}</span>` : ''}
+                                </div>
+                            </div>
+                            <button class="pcx-btn pcx-btn--primary" data-cmp-send="${c.id}">Отправить в чат${c.promo_code ? ' и поставить код' : ''}</button>
+                        </div>
+                        ${c.reply_text ? `<pre class="pcx-cmp-pre">${escHtml(c.reply_text)}</pre>` : ''}
+                        ${(c.reply_media && c.reply_media.length) ? `<div class="pcx-cmp-thumbs">${c.reply_media.map(m => `<div class="pcx-cmp-thumb"><img data-cmp-media="${m.id}" alt=""></div>`).join('')}</div>` : ''}
+                    </div>`).join('')}
+            </div>`;
+        cmpHydrateImages(panel);
+        panel.querySelectorAll('[data-cmp-send]').forEach(btn => {
+            btn.onclick = async () => {
+                const c = active.find(x => x.id === Number(btn.dataset.cmpSend));
+                if (!c) return;
+                btn.disabled = true;
+                try {
+                    await cmpSendToChat(c);
+                } finally {
+                    if (btn.isConnected) btn.disabled = false;
+                }
+            };
+        });
+    }
+
+    async function renderCampaignsManagePanel(panel) {
+        if (cmpList.length === 0) {
+            panel.innerHTML = `<div class="pcx-vx-empty"><div class="pcx-vx-empty__title">Акций пока нет</div>
+                <div class="pcx-vx-empty__text">Нажмите «+ Новая акция», чтобы создать промокод, текст и подборку сразу для всех каналов</div></div>`;
+            return;
+        }
+        // Подгружаем актуальные запуски для неархивных акций (или первых 10).
+        const visible = cmpList.slice(0, 12);
+        await Promise.all(visible.map(async c => {
+            try {
+                const r = await loyaltyRequest('GET', `/api/v1/campaigns/${c.id}/runs`);
+                c.runs = r.runs || [];
+            } catch (e) {
+                c.runs = [];
+            }
+        }));
+
+        const vkGroups = (cmpAudiences && cmpAudiences.vk_groups) || [];
+        const tgAud = (cmpAudiences && cmpAudiences.tg) || {};
+        const maxAud = (cmpAudiences && cmpAudiences.max) || {};
+
+        panel.innerHTML = visible.map(c => {
+            const sel = cmpRunSelection(c.id);
+            const filteredGroups = vkGroups.filter(g => !sel.vkFilter || g.name.toLowerCase().includes(sel.vkFilter.toLowerCase()));
+            const runsHtml = (c.runs || []).slice(0, 5).map(r => {
+                const pct = r.total_count > 0 ? Math.min(100, Math.round(((r.sent_count + r.skipped_count + r.error_count) / r.total_count) * 100)) : 0;
+                const chName = { vk: 'ВКонтакте', tg: 'Telegram', max: 'MAX' }[r.channel] || r.channel;
+                const modeName = r.mode === 'test' ? 'Тест' : 'Рассылка';
+                const activeRun = r.state === 'queued' || r.state === 'running';
+                return `
+                    <div class="pcx-cmp-run">
+                        <div>
+                            <b>${chName} (${modeName})</b> ${cmpRunStateBadge(r.state)}
+                            <span class="pcx-vx-muted" style="margin-left: 6px;">Отправлено: ${r.sent_count}${r.total_count ? ' из ' + r.total_count : ''}${r.skipped_count ? ', пропущено: ' + r.skipped_count : ''}${r.error_count ? ', ошибок: ' + r.error_count : ''}</span>
+                            ${r.last_error ? `<div class="pcx-vx-muted pcx-vx-danger">${escHtml(r.last_error)}</div>` : ''}
+                        </div>
+                        ${activeRun ? `<button class="pcx-btn pcx-btn--danger" data-cmp-cancel-run="${r.id}">Остановить</button>` : ''}
+                    </div>
+                    ${activeRun ? `<div class="pcx-cmp-progress"><div class="pcx-cmp-progress__bar" style="width:${pct}%"></div></div>` : ''}`;
+            }).join('');
+
+            return `
+                <div class="pcx-vx-block" data-cmp-card="${c.id}">
+                    <div class="pcx-vx-card__head">
+                        <div>
+                            <div class="pcx-vx-row">
+                                <span class="pcx-vx-action__title">${escHtml(c.title)}</span>
+                                ${cmpStatusBadge(c)}
+                                ${c.promo_code ? `<span class="pcx-vx-badge pcx-vx-badge--active">${escHtml(c.promo_code)}</span>` : ''}
+                                ${c.valid_until ? `<span class="pcx-vx-muted">до ${escHtml(vxPlanDate(c.valid_until))}</span>` : ''}
+                            </div>
+                        </div>
+                        <div class="pcx-vx-row">
+                            <button class="pcx-btn pcx-btn--secondary" data-cmp-edit="${c.id}">Редактировать</button>
+                            ${c.status !== 'archived' ? `<button class="pcx-btn pcx-btn--danger" data-cmp-del="${c.id}">Архив</button>` : ''}
+                        </div>
+                    </div>
+
+                    <div class="pcx-vx-card">
+                        <div class="pcx-vx-muted">Текст рассылки:</div>
+                        <pre class="pcx-cmp-pre">${escHtml(c.broadcast_text || '(не задан)')}</pre>
+                        ${c.button_label ? `<div class="pcx-vx-muted">Кнопка: <b>${escHtml(c.button_label)}</b></div>` : ''}
+                        ${(c.broadcast_media && c.broadcast_media.length) ? `<div class="pcx-cmp-thumbs">${c.broadcast_media.map(m => `<div class="pcx-cmp-thumb"><img data-cmp-media="${m.id}" alt=""></div>`).join('')}</div>` : ''}
+                    </div>
+
+                    <div class="pcx-cmp-channels">
+                        <div class="pcx-cmp-chan">
+                            <div class="pcx-cmp-chan__head">
+                                <label class="pcx-vx-check"><input type="checkbox" data-cmp-ch="${c.id}:vk" ${sel.useVK ? 'checked' : ''}> ВКонтакте (Senler)</label>
+                                <span class="pcx-vx-muted">выбрано: ${sel.vkGroups.size}</span>
+                            </div>
+                            <input type="text" placeholder="Поиск группы..." value="${escHtml(sel.vkFilter)}" data-cmp-vk-filter="${c.id}">
+                            <div class="pcx-cmp-groups">
+                                ${filteredGroups.length ? filteredGroups.map(g => `
+                                    <label class="pcx-cmp-group">
+                                        <input type="checkbox" data-cmp-vk-grp="${c.id}:${g.subscription_id}" ${sel.vkGroups.has(g.subscription_id) ? 'checked' : ''}>
+                                        <span>${escHtml(g.name)}</span>
+                                    </label>`).join('') : '<div class="pcx-vx-muted">Группы не найдены</div>'}
+                            </div>
+                            <div class="pcx-vx-row">
+                                <button class="pcx-btn pcx-btn--secondary" data-cmp-run="${c.id}:vk:test">Тест себе</button>
+                                <button class="pcx-btn pcx-btn--primary" data-cmp-run="${c.id}:vk:live">Запустить ВК</button>
+                            </div>
+                        </div>
+
+                        <div class="pcx-cmp-chan">
+                            <div class="pcx-cmp-chan__head">
+                                <label class="pcx-vx-check"><input type="checkbox" data-cmp-ch="${c.id}:tg" ${sel.useTG ? 'checked' : ''}> Telegram (@shipshop_ru_bot)</label>
+                            </div>
+                            <div class="pcx-vx-field">
+                                <label>Сегмент получателей</label>
+                                <select data-cmp-tg-seg="${c.id}">
+                                    <option value="all" ${sel.tgSegment === 'all' ? 'selected' : ''}>Вся база${tgAud.all != null ? ' (' + tgAud.all + ')' : ''}</option>
+                                    <option value="won" ${sel.tgSegment === 'won' ? 'selected' : ''}>Покупали${tgAud.won != null ? ' (' + tgAud.won + ')' : ''}</option>
+                                    <option value="lost" ${sel.tgSegment === 'lost' ? 'selected' : ''}>Не покупали${tgAud.lost != null ? ' (' + tgAud.lost + ')' : ''}</option>
+                                </select>
+                            </div>
+                            <div class="pcx-vx-muted">${tgAud.marketable != null ? `Доступно чатов: ${tgAud.marketable}` : 'Размеры сегментов обновятся автоматически'}</div>
+                            <div class="pcx-vx-row" style="margin-top: auto;">
+                                <button class="pcx-btn pcx-btn--secondary" data-cmp-run="${c.id}:tg:test">Тест себе</button>
+                                <button class="pcx-btn pcx-btn--primary" data-cmp-run="${c.id}:tg:live">Запустить ТГ</button>
+                            </div>
+                        </div>
+
+                        <div class="pcx-cmp-chan">
+                            <div class="pcx-cmp-chan__head">
+                                <label class="pcx-vx-check"><input type="checkbox" data-cmp-ch="${c.id}:max" ${sel.useMAX ? 'checked' : ''}> MAX Messenger</label>
+                            </div>
+                            <div class="pcx-vx-muted">${maxAud.active_chats != null ? `Активных чатов: <b>${maxAud.active_chats}</b>` : 'База чатов MAX'}</div>
+                            <div class="pcx-vx-row" style="margin-top: auto;">
+                                <button class="pcx-btn pcx-btn--secondary" data-cmp-run="${c.id}:max:test">Тест себе</button>
+                                <button class="pcx-btn pcx-btn--primary" data-cmp-run="${c.id}:max:live">Запустить MAX</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="pcx-vx-row pcx-vx-between">
+                        <span class="pcx-vx-muted">Отметьте нужные каналы галочками выше для единого запуска</span>
+                        <button class="pcx-btn pcx-btn--primary" data-cmp-run-all="${c.id}">Запустить по выбранным каналам</button>
+                    </div>
+
+                    ${runsHtml ? `<div class="pcx-cmp-runs">${runsHtml}</div>` : ''}
+                </div>`;
+        }).join('');
+
+        cmpHydrateImages(panel);
+
+        // Привязываем события карточек.
+        panel.querySelectorAll('[data-cmp-edit]').forEach(btn => {
+            btn.onclick = () => {
+                const c = cmpList.find(x => x.id === Number(btn.dataset.cmpEdit));
+                if (c) openCampaignEditorModal(c, () => renderCampaignsSubpanel(true, true));
+            };
+        });
+        panel.querySelectorAll('[data-cmp-del]').forEach(btn => {
+            btn.onclick = async () => {
+                const cid = Number(btn.dataset.cmpDel);
+                if (!confirm('Убрать акцию в архив?')) return;
+                try {
+                    await loyaltyRequest('DELETE', `/api/v1/campaigns/${cid}`);
+                    showNotification('Акция перенесена в архив', 'success');
+                    await renderCampaignsSubpanel(true, false);
+                } catch (err) {
+                    showNotification('Ошибка: ' + err.message, 'error');
+                }
+            };
+        });
+        panel.querySelectorAll('[data-cmp-ch]').forEach(cb => {
+            cb.onchange = () => {
+                const [cid, ch] = cb.dataset.cmpCh.split(':');
+                const sel = cmpRunSelection(Number(cid));
+                if (ch === 'vk') sel.useVK = cb.checked;
+                if (ch === 'tg') sel.useTG = cb.checked;
+                if (ch === 'max') sel.useMAX = cb.checked;
+            };
+        });
+        panel.querySelectorAll('[data-cmp-vk-filter]').forEach(inp => {
+            inp.oninput = () => {
+                const cid = Number(inp.dataset.cmpVkFilter);
+                const sel = cmpRunSelection(cid);
+                sel.vkFilter = inp.value;
+                const box = inp.nextElementSibling;
+                if (!box) return;
+                const q = sel.vkFilter.toLowerCase();
+                box.querySelectorAll('.pcx-cmp-group').forEach(row => {
+                    const txt = row.textContent.toLowerCase();
+                    row.style.display = !q || txt.includes(q) ? 'flex' : 'none';
+                });
+            };
+        });
+        panel.querySelectorAll('[data-cmp-vk-grp]').forEach(cb => {
+            cb.onchange = () => {
+                const [cid, gid] = cb.dataset.cmpVkGrp.split(':').map(Number);
+                const sel = cmpRunSelection(cid);
+                if (cb.checked) sel.vkGroups.add(gid);
+                else sel.vkGroups.delete(gid);
+                const card = panel.querySelector(`[data-cmp-card="${cid}"]`);
+                const cntEl = card && card.querySelector('.pcx-cmp-chan__head .pcx-vx-muted');
+                if (cntEl) cntEl.textContent = `выбрано: ${sel.vkGroups.size}`;
+            };
+        });
+        panel.querySelectorAll('[data-cmp-tg-seg]').forEach(selEl => {
+            selEl.onchange = () => {
+                cmpRunSelection(Number(selEl.dataset.cmpTgSeg)).tgSegment = selEl.value;
+            };
+        });
+        panel.querySelectorAll('[data-cmp-run]').forEach(btn => {
+            btn.onclick = async () => {
+                const [cidStr, channel, mode] = btn.dataset.cmpRun.split(':');
+                await cmpLaunchRuns(Number(cidStr), [{ channel, mode }]);
+            };
+        });
+        panel.querySelectorAll('[data-cmp-run-all]').forEach(btn => {
+            btn.onclick = async () => {
+                const cid = Number(btn.dataset.cmpRunAll);
+                const sel = cmpRunSelection(cid);
+                const items = [];
+                if (sel.useVK) items.push({ channel: 'vk', mode: 'live' });
+                if (sel.useTG) items.push({ channel: 'tg', mode: 'live' });
+                if (sel.useMAX) items.push({ channel: 'max', mode: 'live' });
+                if (items.length === 0) {
+                    showNotification('Отметьте хотя бы один канал', 'warning');
+                    return;
+                }
+                await cmpLaunchRuns(cid, items);
+            };
+        });
+        panel.querySelectorAll('[data-cmp-cancel-run]').forEach(btn => {
+            btn.onclick = async () => {
+                const runId = Number(btn.dataset.cmpCancelRun);
+                if (!confirm('Остановить эту рассылку?')) return;
+                try {
+                    await loyaltyRequest('POST', `/api/v1/campaign-runs/${runId}/cancel`);
+                    showNotification('Рассылка остановлена', 'info');
+                    await renderCampaignsSubpanel(true, false);
+                } catch (err) {
+                    showNotification('Ошибка: ' + err.message, 'error');
+                }
+            };
+        });
+
+        // Если есть активные запуски, включаем автообновление раз в 4 сек.
+        const hasActive = visible.some(c => (c.runs || []).some(r => r.state === 'queued' || r.state === 'running'));
+        if (hasActive) {
+            cmpPollTimer = setInterval(() => {
+                const panelEl = document.getElementById('cmp-panel');
+                if (!panelEl || cmpSubtab !== 'manage') {
+                    cmpStopPolling();
+                    return;
+                }
+                renderCampaignsSubpanel(true, false);
+            }, 4000);
+        }
+    }
+
+    async function cmpLaunchRuns(campaignId, items) {
+        const sel = cmpRunSelection(campaignId);
+        const liveItems = items.filter(x => x.mode === 'live');
+        if (liveItems.some(x => x.channel === 'vk') && sel.vkGroups.size === 0) {
+            showNotification('Выберите хотя бы одну группу Senler для рассылки ВКонтакте', 'warning');
+            return;
+        }
+        if (liveItems.length > 0) {
+            const labels = liveItems.map(x => ({ vk: `ВК (${sel.vkGroups.size} гр.)`, tg: `Telegram (${sel.tgSegment})`, max: 'MAX' }[x.channel]));
+            if (!confirm(`Запустить живую рассылку по каналам: ${labels.join(', ')}?`)) return;
+        }
+        for (const it of items) {
+            const target = {};
+            if (it.channel === 'vk' && it.mode === 'live') target.vk_group_ids = Array.from(sel.vkGroups);
+            if (it.channel === 'tg' && it.mode === 'live') target.tg_segment = sel.tgSegment;
+            try {
+                await loyaltyRequest('POST', `/api/v1/campaigns/${campaignId}/runs`, {
+                    channel: it.channel,
+                    mode: it.mode,
+                    target
+                });
+                showNotification(it.mode === 'test' ? `Тест ${it.channel.toUpperCase()} запущен` : `Рассылка ${it.channel.toUpperCase()} запущена`, 'success');
+            } catch (err) {
+                showNotification(`Ошибка (${it.channel.toUpperCase()}): ${err.message}`, 'error');
+            }
+        }
+        await renderCampaignsSubpanel(true, false);
+    }
+
+    async function renderCampaignsStatsPanel(panel, forceRefresh) {
+        if (cmpList.length === 0) {
+            panel.innerHTML = `<div class="pcx-vx-empty"><div class="pcx-vx-empty__title">Пока нет акций для отчёта</div></div>`;
+            return;
+        }
+        if (!cmpSelectedStatsId || !cmpList.some(c => c.id === cmpSelectedStatsId)) {
+            cmpSelectedStatsId = cmpList[0].id;
+        }
+        let st = cmpStatsCache.get(cmpSelectedStatsId);
+        if (!st || forceRefresh) {
+            try {
+                st = await loyaltyRequest('GET', `/api/v1/campaigns/${cmpSelectedStatsId}/stats${forceRefresh ? '?refresh=1' : ''}`);
+                cmpStatsCache.set(cmpSelectedStatsId, st);
+            } catch (err) {
+                panel.innerHTML = vxNote('err', escHtml(err.message));
+                return;
+            }
+        }
+        const leads = st.leads || {};
+        const convPct = leads.total > 0 ? Math.round((leads.won / leads.total) * 100) : 0;
+        const channelsOrder = ['vk', 'tg', 'max', 'amo_manager'];
+        const chNames = { vk: 'ВКонтакте', tg: 'Telegram', max: 'MAX', amo_manager: 'Менеджеры в чате' };
+        const rows = channelsOrder.map(k => (st.channels && st.channels[k]) || { channel: k, sent: 0, skipped: 0, errors: 0, clicks: 0, manager_sends: 0, amo_promo_set: 0, amo_promo_failed: 0 });
+
+        panel.innerHTML = `
+            <div class="pcx-vx-block">
+                <div class="pcx-vx-filters">
+                    <select id="cmp-stats-select" style="flex: 1 1 260px;">
+                        ${cmpList.map(c => `<option value="${c.id}" ${c.id === cmpSelectedStatsId ? 'selected' : ''}>${escHtml(c.title)}${c.promo_code ? ' (' + escHtml(c.promo_code) + ')' : ''}</option>`).join('')}
+                    </select>
+                    <button class="pcx-btn pcx-btn--primary" id="cmp-stats-refresh">Обновить продажи из amoCRM</button>
+                </div>
+                <div class="pcx-vx-stats">
+                    ${vxStat('Сделок по акции', String(leads.total || 0), 'уникальных в amoCRM', '')}
+                    ${vxStat('Оплачено (won)', String(leads.won || 0), leads.total ? `конверсия ${convPct}%` : '', 'ok')}
+                    ${vxStat('Сумма оплат', (leads.won_price || 0).toLocaleString('ru-RU') + ' ₽', 'успешные сделки', 'accent')}
+                    ${vxStat('Общий бюджет', (leads.total_price || 0).toLocaleString('ru-RU') + ' ₽', 'все сделки акции', '')}
+                </div>
+                ${st.leads_error ? vxNote('warn', 'amoCRM: ' + escHtml(st.leads_error)) : ''}
+                <div class="pcx-vx-tablewrap">
+                    <table class="pcx-vx-table">
+                        <thead><tr>
+                            <th>Канал</th><th class="pcx-vx-num">Отправлено</th><th class="pcx-vx-num">Пропущено</th>
+                            <th class="pcx-vx-num">Ошибок</th><th class="pcx-vx-num">Клики / Менеджеры</th>
+                            <th class="pcx-vx-num">Промокод в amoCRM</th>
+                        </tr></thead>
+                        <tbody>
+                            ${rows.map(r => `<tr>
+                                <td><b>${chNames[r.channel] || r.channel}</b></td>
+                                <td class="pcx-vx-num">${r.sent || 0}</td>
+                                <td class="pcx-vx-num">${r.skipped || 0}</td>
+                                <td class="pcx-vx-num">${r.errors || 0}</td>
+                                <td class="pcx-vx-num">${r.channel === 'amo_manager' ? (r.manager_sends || 0) : (r.clicks || 0)}</td>
+                                <td class="pcx-vx-num">${r.amo_promo_set || 0}${r.amo_promo_failed ? ` <span class="pcx-vx-danger">(сбоев: ${r.amo_promo_failed})</span>` : ''}</td>
+                            </tr>`).join('')}
+                        </tbody>
+                    </table>
+                </div>
+            </div>`;
+
+        document.getElementById('cmp-stats-select').onchange = async (e) => {
+            cmpSelectedStatsId = Number(e.target.value);
+            await renderCampaignsStatsPanel(panel, false);
+        };
+        document.getElementById('cmp-stats-refresh').onclick = async () => {
+            await renderCampaignsStatsPanel(panel, true);
+        };
+    }
+
+    async function openCampaignEditorModal(existing, onSaved) {
+        // Подгружаем список существующих промокодов, если он ещё пуст.
+        if (promoCodesCache.length === 0) {
+            try { await syncWithGoogleSheet(true, false); } catch (e) {}
+        }
+        const isEdit = !!existing;
+        const c = existing || {
+            title: '', promo_code: '', status: 'active',
+            broadcast_text: '', button_label: '', reply_text: '', valid_until: '',
+            broadcast_media: [], reply_media: []
+        };
+        let promoMode = c.promo_code ? 'existing' : 'none';
+        let keptBroadcast = [...(c.broadcast_media || [])];
+        let keptReply = [...(c.reply_media || [])];
+        let removedMediaIds = [];
+        let pendingBroadcast = [];
+        let pendingReply = [];
+
+        const overlay = document.createElement('div');
+        overlay.className = 'pcx pcx-vx-modal-overlay';
+        const modal = document.createElement('div');
+        modal.className = 'pcx-vx-modal';
+        overlay.appendChild(modal);
+        document.body.appendChild(overlay);
+        const close = () => overlay.remove();
+        overlay.onclick = (e) => { if (e.target === overlay) close(); };
+
+        modal.innerHTML = `
+            <button class="pcx-iconbtn pcx-vx-modal__close" title="Закрыть">${ICONS.close}</button>
+            <h3 class="pcx-vx-modal__title">${isEdit ? 'Редактировать акцию' : 'Новая акция и рассылка'}</h3>
+            <div class="pcx-vx" style="margin-top: 14px;">
+                <div class="pcx-vx-form">
+                    <div class="pcx-vx-field">
+                        <label>Название акции</label>
+                        <input type="text" id="cmp-ed-title" placeholder="Весенняя акция 15%" value="${escHtml(c.title)}">
+                    </div>
+                    <div class="pcx-vx-field">
+                        <label>Статус и срок показа менеджерам</label>
+                        <div class="pcx-vx-row">
+                            <select id="cmp-ed-status" style="flex: 1 1 120px;">
+                                <option value="active" ${c.status === 'active' ? 'selected' : ''}>Активна</option>
+                                <option value="draft" ${c.status === 'draft' ? 'selected' : ''}>Черновик</option>
+                                <option value="archived" ${c.status === 'archived' ? 'selected' : ''}>Архив</option>
+                            </select>
+                            <input type="date" id="cmp-ed-valid" value="${escHtml(c.valid_until || '')}" style="flex: 1 1 130px;">
+                        </div>
+                    </div>
+                </div>
+
+                <div class="pcx-vx-action">
+                    <div class="pcx-vx-action__title">Промокод акции (автоматически заведётся в базе и amoCRM)</div>
+                    <div class="pcx-vx-pills" id="cmp-ed-promo-mode">
+                        <button type="button" class="pcx-vx-pill${promoMode === 'none' ? ' is-active' : ''}" data-pm="none">Без промокода</button>
+                        <button type="button" class="pcx-vx-pill${promoMode === 'existing' ? ' is-active' : ''}" data-pm="existing">Существующий</button>
+                        <button type="button" class="pcx-vx-pill${promoMode === 'new' ? ' is-active' : ''}" data-pm="new">Создать новый</button>
+                    </div>
+                    <div id="cmp-ed-promo-existing" style="display:${promoMode === 'existing' ? 'block' : 'none'};">
+                        <div class="pcx-vx-row">
+                            <input type="text" id="cmp-ed-promo-code" list="cmp-promo-datalist" placeholder="Введите или выберите код" value="${escHtml(c.promo_code)}">
+                            <datalist id="cmp-promo-datalist">${promoCodesCache.map(p => `<option value="${escHtml(p.code)}">`).join('')}</datalist>
+                        </div>
+                    </div>
+                    <div id="cmp-ed-promo-new" class="pcx-vx-form" style="display:${promoMode === 'new' ? 'grid' : 'none'};">
+                        <div class="pcx-vx-field"><label>Код промокода</label><input type="text" id="cmp-np-code" placeholder="ВЕСНА15"></div>
+                        <div class="pcx-vx-field"><label>Тип</label>
+                            <select id="cmp-np-type">
+                                <option value="многоразовый">Многоразовый</option>
+                                <option value="одноразовый">Одноразовый</option>
+                                <option value="условный">Условный</option>
+                            </select>
+                        </div>
+                        <div class="pcx-vx-field"><label>Скидка</label><input type="number" id="cmp-np-disc" placeholder="15"></div>
+                        <div class="pcx-vx-field"><label>Единица</label>
+                            <select id="cmp-np-dtype">
+                                <option value="процент">Процент (%)</option>
+                                <option value="сумма">Сумма (₽)</option>
+                            </select>
+                        </div>
+                        <div class="pcx-vx-field"><label>Мин. сумма заказа (необяз.)</label><input type="number" id="cmp-np-min" placeholder="3000"></div>
+                        <div class="pcx-vx-field"><label>Срок действия (необяз.)</label><input type="date" id="cmp-np-exp"></div>
+                        <div class="pcx-vx-field"><label>Макс. использований</label><input type="number" id="cmp-np-max" placeholder="100"></div>
+                        <div class="pcx-vx-field"><label>Описание</label><input type="text" id="cmp-np-desc" placeholder="Акция для рассылки"></div>
+                    </div>
+                </div>
+
+                <div class="pcx-vx-field">
+                    <label>Текст рассылки (уйдёт в ВК, Telegram и MAX)</label>
+                    <textarea id="cmp-ed-btext" rows="4" placeholder="Текст акции...">${escHtml(c.broadcast_text)}</textarea>
+                    <div class="pcx-vx-row">
+                        <label class="pcx-btn pcx-btn--secondary" style="cursor: pointer;">+ Фото рассылки (до 3)<input type="file" id="cmp-ed-bfiles" accept="image/jpeg,image/png,image/webp" multiple style="display:none;"></label>
+                    </div>
+                    <div class="pcx-cmp-thumbs" id="cmp-ed-bthumbs"></div>
+                </div>
+
+                <div class="pcx-vx-field">
+                    <label>Текст на кнопке (до 40 символов для ВК; пусто - без кнопки)</label>
+                    <input type="text" id="cmp-ed-btn" maxlength="64" placeholder="Получить подборку" value="${escHtml(c.button_label)}">
+                </div>
+
+                <div class="pcx-vx-field">
+                    <label>Ответ после нажатия кнопки (и текст для менеджеров в чате)</label>
+                    <textarea id="cmp-ed-rtext" rows="3" placeholder="Вот наша весенняя подборка!">${escHtml(c.reply_text)}</textarea>
+                    <div class="pcx-vx-row">
+                        <label class="pcx-btn pcx-btn--secondary" style="cursor: pointer;">+ Фото ответа / каталога (до 5)<input type="file" id="cmp-ed-rfiles" accept="image/jpeg,image/png,image/webp" multiple style="display:none;"></label>
+                    </div>
+                    <div class="pcx-cmp-thumbs" id="cmp-ed-rthumbs"></div>
+                </div>
+
+                <div id="cmp-ed-err"></div>
+                <div class="pcx-vx-actions">
+                    <button type="button" class="pcx-btn pcx-btn--secondary" id="cmp-ed-cancel">Отмена</button>
+                    <button type="button" class="pcx-btn pcx-btn--primary" id="cmp-ed-save">Сохранить акцию</button>
+                </div>
+            </div>`;
+
+        modal.querySelector('.pcx-vx-modal__close').onclick = close;
+        document.getElementById('cmp-ed-cancel').onclick = close;
+
+        const renderEditorThumbs = () => {
+            const draw = (boxId, kept, pending, maxCount) => {
+                const box = document.getElementById(boxId);
+                if (!box) return;
+                box.innerHTML = [
+                    ...kept.map((m, idx) => `<div class="pcx-cmp-thumb"><img data-cmp-media="${m.id}" alt=""><button type="button" class="pcx-cmp-thumb__del" data-rm-kept="${boxId}:${idx}">x</button></div>`),
+                    ...pending.map((f, idx) => {
+                        const u = URL.createObjectURL(f);
+                        return `<div class="pcx-cmp-thumb"><img src="${u}" alt=""><button type="button" class="pcx-cmp-thumb__del" data-rm-pend="${boxId}:${idx}">x</button></div>`;
+                    })
+                ].join('');
+                cmpHydrateImages(box);
+                box.querySelectorAll('[data-rm-kept]').forEach(b => {
+                    b.onclick = () => {
+                        const i = Number(b.dataset.rmKept.split(':')[1]);
+                        const [rm] = kept.splice(i, 1);
+                        if (rm) removedMediaIds.push(rm.id);
+                        renderEditorThumbs();
+                    };
+                });
+                box.querySelectorAll('[data-rm-pend]').forEach(b => {
+                    b.onclick = () => {
+                        const i = Number(b.dataset.rmPend.split(':')[1]);
+                        pending.splice(i, 1);
+                        renderEditorThumbs();
+                    };
+                });
+            };
+            draw('cmp-ed-bthumbs', keptBroadcast, pendingBroadcast, 3);
+            draw('cmp-ed-rthumbs', keptReply, pendingReply, 5);
+        };
+        renderEditorThumbs();
+
+        document.getElementById('cmp-ed-bfiles').onchange = (e) => {
+            for (const f of Array.from(e.target.files || [])) {
+                if (keptBroadcast.length + pendingBroadcast.length < 3) pendingBroadcast.push(f);
+            }
+            e.target.value = '';
+            renderEditorThumbs();
+        };
+        document.getElementById('cmp-ed-rfiles').onchange = (e) => {
+            for (const f of Array.from(e.target.files || [])) {
+                if (keptReply.length + pendingReply.length < 5) pendingReply.push(f);
+            }
+            e.target.value = '';
+            renderEditorThumbs();
+        };
+
+        modal.querySelectorAll('[data-pm]').forEach(btn => {
+            btn.onclick = () => {
+                promoMode = btn.dataset.pm;
+                modal.querySelectorAll('[data-pm]').forEach(b => b.classList.toggle('is-active', b === btn));
+                document.getElementById('cmp-ed-promo-existing').style.display = promoMode === 'existing' ? 'block' : 'none';
+                document.getElementById('cmp-ed-promo-new').style.display = promoMode === 'new' ? 'grid' : 'none';
+            };
+        });
+
+        document.getElementById('cmp-ed-save').onclick = async () => {
+            const errBox = document.getElementById('cmp-ed-err');
+            const saveBtn = document.getElementById('cmp-ed-save');
+            errBox.innerHTML = '';
+            const payload = {
+                title: document.getElementById('cmp-ed-title').value.trim(),
+                status: document.getElementById('cmp-ed-status').value,
+                valid_until: document.getElementById('cmp-ed-valid').value.trim(),
+                broadcast_text: document.getElementById('cmp-ed-btext').value.trim(),
+                button_label: document.getElementById('cmp-ed-btn').value.trim(),
+                reply_text: document.getElementById('cmp-ed-rtext').value.trim(),
+                promo_code: ''
+            };
+            if (promoMode === 'existing') {
+                payload.promo_code = document.getElementById('cmp-ed-promo-code').value.trim();
+            } else if (promoMode === 'new') {
+                const code = document.getElementById('cmp-np-code').value.trim();
+                const disc = parseFloat(document.getElementById('cmp-np-disc').value);
+                if (!code || isNaN(disc) || disc <= 0) {
+                    errBox.innerHTML = vxNote('warn', 'Укажите код и размер скидки нового промокода');
+                    return;
+                }
+                const minVal = parseFloat(document.getElementById('cmp-np-min').value);
+                const maxVal = parseInt(document.getElementById('cmp-np-max').value, 10);
+                payload.new_promo = {
+                    code,
+                    type: document.getElementById('cmp-np-type').value,
+                    discount: disc,
+                    discount_type: document.getElementById('cmp-np-dtype').value,
+                    min_order_amount: isNaN(minVal) || minVal <= 0 ? null : minVal,
+                    expiry_date: document.getElementById('cmp-np-exp').value.trim(),
+                    max_usages: isNaN(maxVal) || maxVal <= 0 ? null : maxVal,
+                    description: document.getElementById('cmp-np-desc').value.trim()
+                };
+            }
+            saveBtn.disabled = true;
+            try {
+                const res = isEdit
+                    ? await loyaltyRequest('PUT', `/api/v1/campaigns/${c.id}`, payload)
+                    : await loyaltyRequest('POST', '/api/v1/campaigns', payload);
+                const savedId = res.campaign.id;
+                for (const mid of removedMediaIds) {
+                    await loyaltyRequest('DELETE', `/api/v1/campaigns/${savedId}/media/${mid}`);
+                }
+                for (const f of pendingBroadcast) {
+                    await loyaltyUploadMedia(savedId, 'broadcast', f);
+                }
+                for (const f of pendingReply) {
+                    await loyaltyUploadMedia(savedId, 'reply', f);
+                }
+                if (promoMode === 'new') {
+                    localStorage.removeItem('promo_codes_cache');
+                    await syncWithGoogleSheet(true, true);
+                    await syncWithAmoCRM(true, true);
+                }
+                if (res.warning) showNotification(res.warning, 'warning');
+                else showNotification('Акция сохранена', 'success');
+                close();
+                if (onSaved) await onSaved();
+            } catch (err) {
+                errBox.innerHTML = vxNote('err', escHtml(err.message));
+            } finally {
+                if (saveBtn.isConnected) saveBtn.disabled = false;
+            }
+        };
+    }
+
     // ---------- блок в «Настройках» ----------
 
     async function renderLoyaltySettings(box) {
@@ -6857,6 +7887,7 @@
     }
 
     function closePromoModal() {
+        cmpStopPolling();
         const overlay = document.getElementById('promo-codes-overlay');
         if (overlay) {
             overlay.style.display = 'none';
