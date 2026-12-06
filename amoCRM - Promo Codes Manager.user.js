@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         amoCRM - Promo Codes & Bonus Manager
 // @namespace    http://tampermonkey.net/
-// @version      3.12.2
+// @version      3.12.3
 // @description  Управление промокодами, бонусными баллами, подарочными сертификатами и подписками в amoCRM: проверка, списание, аналитика кэшбека, применения промокодов и замен по флористам
 // @author       Вы
 // @match        https://*.amocrm.ru/*
@@ -669,7 +669,9 @@
             .pcx-cmp-sec__title { margin: 0; font-size: 13.5px; font-weight: 700; color: var(--pcx-text); }
             .pcx-cmp-seg { display: inline-flex; flex-wrap: wrap; gap: 4px; width: fit-content; padding: 4px;
                 background: var(--pcx-surface); border: 1px solid var(--pcx-border); border-radius: 11px; }
-            #promo-codes-overlay .pcx-cmp-seg button.pcx-vx-pill { height: 30px; padding: 0 12px; font-size: 13px !important; }
+            #promo-codes-overlay .pcx-cmp-seg button.pcx-vx-pill { height: 30px; padding: 0 12px; font-size: 13px !important; border: none !important; border-radius: 8px !important; background: transparent; color: var(--pcx-text-2); cursor: pointer; }
+            #promo-codes-overlay .pcx-cmp-seg button.pcx-vx-pill:hover { background: var(--pcx-surface-2); color: var(--pcx-text); filter: none !important; }
+            #promo-codes-overlay .pcx-cmp-seg button.pcx-vx-pill.is-active { background: var(--pcx-accent-soft); color: var(--pcx-accent); font-weight: 700 !important; }
             .pcx-cmp-grid-3 { display: grid; grid-template-columns: 1.5fr 1fr 1fr; gap: 12px; }
             .pcx-cmp-counter { font-size: 12px; font-weight: 600; color: var(--pcx-text-3); }
             .pcx-cmp-counter.is-warn { color: var(--pcx-warn); }
@@ -7931,10 +7933,28 @@
     }
 
     async function openCampaignEditorModal(existing, onSaved) {
-        // Подгружаем список существующих промокодов, если он ещё пуст.
+        // Подгружаем список существующих промокодов из базы и amoCRM, если он ещё пуст.
         if (promoCodesCache.length === 0) {
             try { await syncWithGoogleSheet(true, false); } catch (e) {}
         }
+        if (amoCRMPromoCodes.length === 0) {
+            try { await syncWithAmoCRM(true); } catch (e) {}
+        }
+        const seenPromoKeys = new Set();
+        const comboPromoItems = [];
+        promoCodesCache.forEach(p => {
+            const k = promoCodeKey(p.code);
+            if (!k || seenPromoKeys.has(k)) return;
+            seenPromoKeys.add(k);
+            comboPromoItems.push(p);
+        });
+        amoCRMPromoCodes.forEach(a => {
+            const parsed = parseAmoCRMPromoCode(a.value);
+            const k = promoCodeKey(parsed.code);
+            if (!k || seenPromoKeys.has(k)) return;
+            seenPromoKeys.add(k);
+            comboPromoItems.push({ code: parsed.code, description: 'только amoCRM' });
+        });
         const isEdit = !!existing;
         const c = existing || {
             title: '', promo_code: '', status: 'active',
@@ -7966,7 +7986,7 @@
                 <h3 class="pcx-vx-modal__title">${isEdit ? 'Редактировать акцию' : 'Новая акция и рассылка'}</h3>
                 <button type="button" class="pcx-iconbtn" id="cmp-ed-x" title="Закрыть">${ICONS.close}</button>
             </div>
-            <div class="pcx-cmp-modal__body">
+            <div class="pcx-cmp-modal__body pcx-vx">
                 <div class="pcx-cmp-sec">
                     <h4 class="pcx-cmp-sec__title">Основное</h4>
                     <div class="pcx-cmp-grid-3">
@@ -7991,7 +8011,7 @@
 
                 <div class="pcx-cmp-sec">
                     <div class="pcx-cmp-sec__head">
-                        <h4 class="pcx-cmp-sec__title">Промокод акции (автоматически заведётся в базе и amoCRM)</h4>
+                        <h4 class="pcx-cmp-sec__title">Промокод акции</h4>
                         <div class="pcx-cmp-seg" id="cmp-ed-promo-mode">
                             <button type="button" class="pcx-vx-pill${promoMode === 'none' ? ' is-active' : ''}" data-pm="none">Без промокода</button>
                             <button type="button" class="pcx-vx-pill${promoMode === 'existing' ? ' is-active' : ''}" data-pm="existing">Существующий</button>
@@ -8000,30 +8020,39 @@
                     </div>
                     <div id="cmp-ed-promo-existing" style="display:${promoMode === 'existing' ? 'block' : 'none'};">
                         <div class="pcx-vx-field">
-                            <label>Выберите или введите промокод из базы</label>
+                            <label>Выберите или введите промокод из базы или amoCRM</label>
                             <input type="text" id="cmp-ed-promo-code" placeholder="Начните вводить код..." autocomplete="off" value="${escHtml(c.promo_code)}">
                         </div>
                     </div>
-                    <div id="cmp-ed-promo-new" class="pcx-vx-form" style="display:${promoMode === 'new' ? 'grid' : 'none'};">
-                        <div class="pcx-vx-field"><label>Код промокода</label><input type="text" id="cmp-np-code" placeholder="ВЕСНА15"></div>
-                        <div class="pcx-vx-field"><label>Тип</label>
-                            <select id="cmp-np-type">
-                                <option value="многоразовый">Многоразовый</option>
-                                <option value="одноразовый">Одноразовый</option>
-                                <option value="условный">Условный</option>
-                            </select>
+                    <div id="cmp-ed-promo-new" style="display:${promoMode === 'new' ? 'flex' : 'none'}; flex-direction: column; gap: 12px;">
+                        <div class="pcx-vx-field">
+                            <label>Код промокода</label>
+                            <input type="text" id="cmp-np-code" placeholder="ВЕСНА15">
                         </div>
-                        <div class="pcx-vx-field"><label>Скидка</label><input type="number" id="cmp-np-disc" placeholder="15"></div>
-                        <div class="pcx-vx-field"><label>Единица</label>
-                            <select id="cmp-np-dtype">
-                                <option value="процент">Процент (%)</option>
-                                <option value="сумма">Сумма (₽)</option>
-                            </select>
+                        <div class="pcx-vx-field">
+                            <label class="pcx-vx-check"><input type="checkbox" id="cmp-np-with-discount"> Завести скидку в базе промокодов и на сайте</label>
+                            <div class="pcx-vx-muted" id="cmp-np-hint">Код добавится только в поле «Промокод» сделки amoCRM (для учёта рассылки и аналитики), без скидки на сайте.</div>
                         </div>
-                        <div class="pcx-vx-field"><label>Мин. сумма заказа (необяз.)</label><input type="number" id="cmp-np-min" placeholder="3000"></div>
-                        <div class="pcx-vx-field"><label>Срок действия (необяз.)</label><input type="text" id="cmp-np-exp"></div>
-                        <div class="pcx-vx-field"><label>Макс. использований</label><input type="number" id="cmp-np-max" placeholder="100"></div>
-                        <div class="pcx-vx-field"><label>Описание</label><input type="text" id="cmp-np-desc" placeholder="Акция для рассылки"></div>
+                        <div id="cmp-np-discount-fields" class="pcx-vx-form" style="display:none;">
+                            <div class="pcx-vx-field"><label>Тип</label>
+                                <select id="cmp-np-type">
+                                    <option value="многоразовый">Многоразовый</option>
+                                    <option value="одноразовый">Одноразовый</option>
+                                    <option value="условный">Условный</option>
+                                </select>
+                            </div>
+                            <div class="pcx-vx-field"><label>Скидка</label><input type="number" id="cmp-np-disc" placeholder="15"></div>
+                            <div class="pcx-vx-field"><label>Единица</label>
+                                <select id="cmp-np-dtype">
+                                    <option value="процент">Процент (%)</option>
+                                    <option value="сумма">Сумма (₽)</option>
+                                </select>
+                            </div>
+                            <div class="pcx-vx-field"><label>Мин. сумма заказа (необяз.)</label><input type="number" id="cmp-np-min" placeholder="3000"></div>
+                            <div class="pcx-vx-field"><label>Срок действия (необяз.)</label><input type="text" id="cmp-np-exp"></div>
+                            <div class="pcx-vx-field"><label>Макс. использований</label><input type="number" id="cmp-np-max" placeholder="100"></div>
+                            <div class="pcx-vx-field pcx-vx-field--wide"><label>Описание</label><input type="text" id="cmp-np-desc" placeholder="Акция для рассылки"></div>
+                        </div>
                     </div>
                 </div>
 
@@ -8082,7 +8111,7 @@
         pcxEnhanceSelect(document.getElementById('cmp-np-type'));
         pcxEnhanceSelect(document.getElementById('cmp-np-dtype'));
         pcxEnhanceDateInput(document.getElementById('cmp-np-exp'), { placeholder: 'Без срока' });
-        pcxEnhanceCombo(document.getElementById('cmp-ed-promo-code'), promoCodesCache);
+        pcxEnhanceCombo(document.getElementById('cmp-ed-promo-code'), comboPromoItems);
 
         const btnInput = document.getElementById('cmp-ed-btn');
         const btnCnt = document.getElementById('cmp-ed-btn-cnt');
@@ -8147,9 +8176,20 @@
                 promoMode = btn.dataset.pm;
                 modal.querySelectorAll('[data-pm]').forEach(b => b.classList.toggle('is-active', b === btn));
                 document.getElementById('cmp-ed-promo-existing').style.display = promoMode === 'existing' ? 'block' : 'none';
-                document.getElementById('cmp-ed-promo-new').style.display = promoMode === 'new' ? 'grid' : 'none';
+                document.getElementById('cmp-ed-promo-new').style.display = promoMode === 'new' ? 'flex' : 'none';
             };
         });
+
+        const withDiscountCb = document.getElementById('cmp-np-with-discount');
+        const discountBox = document.getElementById('cmp-np-discount-fields');
+        const npHint = document.getElementById('cmp-np-hint');
+        withDiscountCb.onchange = () => {
+            const on = withDiscountCb.checked;
+            discountBox.style.display = on ? 'grid' : 'none';
+            npHint.textContent = on
+                ? 'Промокод со скидкой заведётся в базе, отправится на сайт и добавится в поле «Промокод» amoCRM.'
+                : 'Код добавится только в поле «Промокод» сделки amoCRM (для учёта рассылки и аналитики), без скидки на сайте.';
+        };
 
         document.getElementById('cmp-ed-save').onclick = async () => {
             const errBox = document.getElementById('cmp-ed-err');
@@ -8164,27 +8204,37 @@
                 reply_text: document.getElementById('cmp-ed-rtext').value.trim(),
                 promo_code: ''
             };
+            let createdWithDiscount = false;
             if (promoMode === 'existing') {
                 payload.promo_code = document.getElementById('cmp-ed-promo-code').value.trim();
             } else if (promoMode === 'new') {
                 const code = document.getElementById('cmp-np-code').value.trim();
-                const disc = parseFloat(document.getElementById('cmp-np-disc').value);
-                if (!code || isNaN(disc) || disc <= 0) {
-                    errBox.innerHTML = vxNote('warn', 'Укажите код и размер скидки нового промокода');
+                if (!code) {
+                    errBox.innerHTML = vxNote('warn', 'Укажите код промокода');
                     return;
                 }
-                const minVal = parseFloat(document.getElementById('cmp-np-min').value);
-                const maxVal = parseInt(document.getElementById('cmp-np-max').value, 10);
-                payload.new_promo = {
-                    code,
-                    type: document.getElementById('cmp-np-type').value,
-                    discount: disc,
-                    discount_type: document.getElementById('cmp-np-dtype').value,
-                    min_order_amount: isNaN(minVal) || minVal <= 0 ? null : minVal,
-                    expiry_date: document.getElementById('cmp-np-exp').value.trim(),
-                    max_usages: isNaN(maxVal) || maxVal <= 0 ? null : maxVal,
-                    description: document.getElementById('cmp-np-desc').value.trim()
-                };
+                if (withDiscountCb.checked) {
+                    const disc = parseFloat(document.getElementById('cmp-np-disc').value);
+                    if (isNaN(disc) || disc <= 0) {
+                        errBox.innerHTML = vxNote('warn', 'Укажите размер скидки больше 0');
+                        return;
+                    }
+                    createdWithDiscount = true;
+                    const minVal = parseFloat(document.getElementById('cmp-np-min').value);
+                    const maxVal = parseInt(document.getElementById('cmp-np-max').value, 10);
+                    payload.new_promo = {
+                        code,
+                        type: document.getElementById('cmp-np-type').value,
+                        discount: disc,
+                        discount_type: document.getElementById('cmp-np-dtype').value,
+                        min_order_amount: isNaN(minVal) || minVal <= 0 ? null : minVal,
+                        expiry_date: document.getElementById('cmp-np-exp').value.trim(),
+                        max_usages: isNaN(maxVal) || maxVal <= 0 ? null : maxVal,
+                        description: document.getElementById('cmp-np-desc').value.trim()
+                    };
+                } else {
+                    payload.promo_code = code;
+                }
             }
             saveBtn.disabled = true;
             try {
@@ -8201,9 +8251,11 @@
                 for (const f of pendingReply) {
                     await loyaltyUploadMedia(savedId, 'reply', f);
                 }
-                if (promoMode === 'new') {
+                if (createdWithDiscount) {
                     localStorage.removeItem('promo_codes_cache');
                     await syncWithGoogleSheet(true, true);
+                }
+                if (promoMode === 'new') {
                     await syncWithAmoCRM(true, true);
                 }
                 if (res.warning) showNotification(res.warning, 'warning');
