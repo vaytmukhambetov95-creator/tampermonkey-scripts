@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         amoCRM - Promo Codes & Bonus Manager
 // @namespace    http://tampermonkey.net/
-// @version      3.12.1
+// @version      3.12.2
 // @description  Управление промокодами, бонусными баллами, подарочными сертификатами и подписками в amoCRM: проверка, списание, аналитика кэшбека, применения промокодов и замен по флористам
 // @author       Вы
 // @match        https://*.amocrm.ru/*
@@ -395,7 +395,7 @@
             #promo-codes-overlay input[type="tel"],
             #promo-codes-overlay select,
             #promo-codes-overlay textarea {
-                border: 1px solid var(--pcx-border) !important;
+                border: 1px solid #D2D2DC !important;
                 border-radius: 10px !important;
                 padding: 9px 12px !important;
                 font-size: 14px !important;
@@ -404,6 +404,15 @@
                 background: var(--pcx-surface) !important;
                 outline: none !important;
                 transition: border-color 0.15s ease, box-shadow 0.15s ease;
+            }
+            #promo-codes-overlay input[type="text"]:hover,
+            #promo-codes-overlay input[type="number"]:hover,
+            #promo-codes-overlay input[type="password"]:hover,
+            #promo-codes-overlay input[type="date"]:hover,
+            #promo-codes-overlay input[type="tel"]:hover,
+            #promo-codes-overlay select:hover,
+            #promo-codes-overlay textarea:hover {
+                border-color: #B4B4C2 !important;
             }
             #promo-codes-overlay input:not([type="radio"]):not([type="checkbox"]):focus,
             #promo-codes-overlay select:focus,
@@ -441,6 +450,16 @@
             .pcx-btn--primary:hover { background: var(--pcx-accent-hover); }
             .pcx-btn--ghost { background: var(--pcx-surface); border-color: var(--pcx-border); color: var(--pcx-text-2); }
             .pcx-btn--ghost:hover { border-color: var(--pcx-border-strong); color: var(--pcx-text); }
+            .pcx-btn--secondary { background: var(--pcx-surface); border-color: var(--pcx-border-strong); color: var(--pcx-text); }
+            .pcx-btn--secondary:hover { background: var(--pcx-surface-2); border-color: #B8B8C4; }
+            #promo-codes-overlay .pcx-vx-field label.pcx-btn {
+                display: inline-flex; align-items: center; gap: 6px;
+                width: fit-content; height: 36px; padding: 0 14px;
+                background: var(--pcx-surface); border: 1px solid var(--pcx-border-strong); border-radius: 10px;
+                font-size: 13.5px !important; font-weight: 600 !important; color: var(--pcx-text) !important; cursor: pointer;
+                transition: background 0.15s ease, border-color 0.15s ease;
+            }
+            #promo-codes-overlay .pcx-vx-field label.pcx-btn:hover { background: var(--pcx-surface-2); border-color: #B8B8C4; }
 
             /* Плашка «вышла новая версия» */
             .pcx-update {
@@ -634,6 +653,109 @@
             .pcx-cmp-runs { display: flex; flex-direction: column; gap: 6px; }
             .pcx-cmp-run { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
                 padding: 8px 10px; background: var(--pcx-surface-2); border-radius: 10px; font-size: 12.5px; }
+
+            /* Редактор акции (фиксированные шапка/подвал и чёткие секции) */
+            .pcx-cmp-modal { width: min(820px, 95vw); padding: 0; display: flex; flex-direction: column; overflow: hidden; }
+            .pcx-cmp-modal__head { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+                padding: 18px 22px; border-bottom: 1px solid var(--pcx-border); background: var(--pcx-surface); }
+            .pcx-cmp-modal__head .pcx-vx-modal__title { margin: 0; }
+            .pcx-cmp-modal__body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 18px 22px;
+                display: flex; flex-direction: column; gap: 14px; }
+            .pcx-cmp-modal__foot { flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px;
+                padding: 14px 22px; border-top: 1px solid var(--pcx-border); background: var(--pcx-surface); }
+            .pcx-cmp-sec { background: var(--pcx-surface-2); border: 1px solid var(--pcx-border); border-radius: 14px;
+                padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+            .pcx-cmp-sec__head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+            .pcx-cmp-sec__title { margin: 0; font-size: 13.5px; font-weight: 700; color: var(--pcx-text); }
+            .pcx-cmp-seg { display: inline-flex; flex-wrap: wrap; gap: 4px; width: fit-content; padding: 4px;
+                background: var(--pcx-surface); border: 1px solid var(--pcx-border); border-radius: 11px; }
+            #promo-codes-overlay .pcx-cmp-seg button.pcx-vx-pill { height: 30px; padding: 0 12px; font-size: 13px !important; }
+            .pcx-cmp-grid-3 { display: grid; grid-template-columns: 1.5fr 1fr 1fr; gap: 12px; }
+            .pcx-cmp-counter { font-size: 12px; font-weight: 600; color: var(--pcx-text-3); }
+            .pcx-cmp-counter.is-warn { color: var(--pcx-warn); }
+            .pcx-cmp-counter.is-over { color: var(--pcx-danger); }
+            @media (max-width: 680px) {
+                .pcx-cmp-grid-3 { grid-template-columns: 1fr; }
+            }
+
+            /* Кастомные выпадающие списки, календарь и выбор промокода */
+            .pcx-sel { position: relative; width: 100%; }
+            #promo-codes-overlay button.pcx-sel__btn,
+            #promo-codes-overlay button.pcx-date__btn {
+                display: flex; align-items: center; justify-content: space-between; gap: 8px;
+                width: 100%; height: 39px; padding: 0 12px !important;
+                background: var(--pcx-surface); border: 1px solid #D2D2DC !important; border-radius: 10px !important;
+                font-size: 14px !important; font-weight: 500 !important; color: var(--pcx-text); text-align: left; cursor: pointer;
+                transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease !important;
+            }
+            #promo-codes-overlay button.pcx-sel__btn:hover,
+            #promo-codes-overlay button.pcx-date__btn:hover { border-color: #B4B4C2 !important; filter: none !important; }
+            #promo-codes-overlay button.pcx-sel__btn.is-open,
+            #promo-codes-overlay button.pcx-date__btn.is-open {
+                border-color: var(--pcx-accent) !important; box-shadow: 0 0 0 3px var(--pcx-accent-soft) !important;
+            }
+            .pcx-sel__val, .pcx-date__val { display: inline-flex; align-items: center; gap: 8px; min-width: 0; flex: 1; overflow: hidden; }
+            .pcx-sel__txt, .pcx-date__txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+            .pcx-date__txt.is-placeholder { color: var(--pcx-text-3); }
+            .pcx-sel__dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 8px; }
+            .pcx-sel__chev { flex: 0 0 auto; color: var(--pcx-text-3); transition: transform 0.15s ease; display: inline-flex; }
+            .pcx-sel__btn.is-open .pcx-sel__chev { transform: rotate(180deg); color: var(--pcx-accent); }
+            .pcx-date__tools { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; color: var(--pcx-text-3); }
+            .pcx-date__clear { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px;
+                border-radius: 6px; font-size: 14px; font-weight: 700; color: var(--pcx-text-3); line-height: 1; }
+            .pcx-date__clear:hover { background: var(--pcx-surface-2); color: var(--pcx-text); }
+
+            .pcx-popover {
+                position: fixed; z-index: 10030;
+                background: var(--pcx-surface); border: 1px solid var(--pcx-border-strong); border-radius: 12px;
+                box-shadow: 0 18px 44px rgba(16, 16, 28, 0.22);
+                padding: 6px; color: var(--pcx-text);
+            }
+            .pcx-sel__menu, .pcx-combo-menu { max-height: 260px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+            #promo-codes-overlay button.pcx-sel__opt,
+            #promo-codes-overlay button.pcx-combo-opt {
+                display: flex; align-items: center; justify-content: space-between; gap: 10px;
+                width: 100%; height: auto; min-height: 34px; padding: 7px 10px !important;
+                border: none !important; border-radius: 8px !important; background: transparent;
+                font-size: 13.5px !important; font-weight: 500 !important; color: var(--pcx-text); text-align: left; cursor: pointer;
+            }
+            #promo-codes-overlay button.pcx-sel__opt:hover,
+            #promo-codes-overlay button.pcx-combo-opt:hover { background: var(--pcx-surface-2); filter: none !important; }
+            #promo-codes-overlay button.pcx-sel__opt.is-selected { background: var(--pcx-accent-soft); color: var(--pcx-accent); font-weight: 600 !important; }
+            .pcx-combo-opt__left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+            .pcx-combo-opt__code { font-weight: 700; color: var(--pcx-text); white-space: nowrap; }
+            .pcx-combo-opt__desc { font-size: 12px; color: var(--pcx-text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+            .pcx-combo-opt__disc { font-size: 12.5px; font-weight: 700; color: var(--pcx-accent); white-space: nowrap; }
+
+            .pcx-cal { width: 296px; padding: 12px; }
+            .pcx-cal__head { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-bottom: 10px; }
+            .pcx-cal__title { font-size: 13.5px; font-weight: 700; color: var(--pcx-text); text-align: center; flex: 1; }
+            #promo-codes-overlay button.pcx-cal__nav {
+                display: inline-flex; align-items: center; justify-content: center;
+                width: 28px; height: 28px; padding: 0 !important;
+                border: 1px solid var(--pcx-border) !important; border-radius: 8px !important; background: var(--pcx-surface);
+                font-size: 13px !important; font-weight: 600 !important; color: var(--pcx-text-2); cursor: pointer;
+            }
+            #promo-codes-overlay button.pcx-cal__nav:hover { background: var(--pcx-surface-2); color: var(--pcx-text); filter: none !important; }
+            .pcx-cal__wk { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; margin-bottom: 4px; }
+            .pcx-cal__wk span { text-align: center; font-size: 11.5px; font-weight: 600; color: var(--pcx-text-3); padding: 4px 0; }
+            .pcx-cal__days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
+            #promo-codes-overlay button.pcx-cal__day {
+                display: flex; align-items: center; justify-content: center;
+                height: 34px; padding: 0 !important; border: 1px solid transparent !important; border-radius: 8px !important;
+                background: transparent; font-size: 13px !important; font-weight: 500 !important; color: var(--pcx-text); cursor: pointer;
+            }
+            #promo-codes-overlay button.pcx-cal__day:hover { background: var(--pcx-surface-2); filter: none !important; }
+            #promo-codes-overlay button.pcx-cal__day.is-out { color: var(--pcx-text-3); opacity: 0.55; }
+            #promo-codes-overlay button.pcx-cal__day.is-today { border-color: var(--pcx-accent) !important; color: var(--pcx-accent); font-weight: 700 !important; }
+            #promo-codes-overlay button.pcx-cal__day.is-selected { background: var(--pcx-accent) !important; border-color: var(--pcx-accent) !important; color: #fff !important; font-weight: 700 !important; opacity: 1; }
+            .pcx-cal__foot { display: flex; align-items: center; justify-content: space-between; gap: 4px;
+                margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--pcx-border); }
+            #promo-codes-overlay button.pcx-cal__quick {
+                height: 28px; padding: 0 8px !important; border: 1px solid var(--pcx-border) !important; border-radius: 7px !important;
+                background: var(--pcx-surface-2); font-size: 12px !important; font-weight: 600 !important; color: var(--pcx-text-2); cursor: pointer;
+            }
+            #promo-codes-overlay button.pcx-cal__quick:hover { background: var(--pcx-accent-soft); border-color: transparent !important; color: var(--pcx-accent); filter: none !important; }
         `;
         document.head.appendChild(style);
     }
@@ -797,6 +919,7 @@
     }
 
     function switchTab(tabName) {
+        pcxClosePopovers();
         if (tabName !== 'campaigns') cmpStopPolling();
         // Проверка прав администратора для вкладок "Добавить промокод" и "Аналитика"
         if ((tabName === 'add' || tabName === 'analytics') && !isAdminAuthorized) {
@@ -7316,6 +7439,7 @@
             selEl.onchange = () => {
                 cmpRunSelection(Number(selEl.dataset.cmpTgSeg)).tgSegment = selEl.value;
             };
+            pcxEnhanceSelect(selEl);
         });
         panel.querySelectorAll('[data-cmp-run]').forEach(btn => {
             btn.onclick = async () => {
@@ -7455,13 +7579,355 @@
                 </div>
             </div>`;
 
-        document.getElementById('cmp-stats-select').onchange = async (e) => {
+        const statsSel = document.getElementById('cmp-stats-select');
+        statsSel.onchange = async (e) => {
             cmpSelectedStatsId = Number(e.target.value);
             await renderCampaignsStatsPanel(panel, false);
         };
+        pcxEnhanceSelect(statsSel);
         document.getElementById('cmp-stats-refresh').onclick = async () => {
             await renderCampaignsStatsPanel(panel, true);
         };
+    }
+
+    // ---------- кастомные списки, календарь и выбор промокода ----------
+
+    let pcxActivePopover = null;
+
+    function pcxClosePopovers() {
+        if (!pcxActivePopover) return;
+        const { el, anchor, onClose, cleanup } = pcxActivePopover;
+        pcxActivePopover = null;
+        if (cleanup) cleanup();
+        if (anchor) anchor.classList.remove('is-open');
+        if (el && el.parentNode) el.remove();
+        if (onClose) onClose();
+    }
+
+    function pcxPopoverHost() {
+        return document.getElementById('promo-codes-overlay') || document.body;
+    }
+
+    function pcxPositionPopover(anchorEl, popEl, minWidth = 180) {
+        const rect = anchorEl.getBoundingClientRect();
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const width = Math.max(rect.width, minWidth);
+        popEl.style.minWidth = width + 'px';
+        popEl.style.maxWidth = Math.min(vw - 16, Math.max(width, 360)) + 'px';
+
+        // Сначала показываем за кадром, чтобы измерить реальную высоту.
+        popEl.style.visibility = 'hidden';
+        popEl.style.left = '0px';
+        popEl.style.top = '0px';
+        const popRect = popEl.getBoundingClientRect();
+
+        let left = rect.left;
+        if (left + popRect.width > vw - 8) left = vw - popRect.width - 8;
+        if (left < 8) left = 8;
+
+        const spaceBelow = vh - rect.bottom - 8;
+        const spaceAbove = rect.top - 8;
+        let top = rect.bottom + 6;
+        if (spaceBelow < popRect.height && spaceAbove > spaceBelow) {
+            top = Math.max(8, rect.top - popRect.height - 6);
+        } else if (top + popRect.height > vh - 8) {
+            top = Math.max(8, vh - popRect.height - 8);
+        }
+
+        popEl.style.left = Math.round(left) + 'px';
+        popEl.style.top = Math.round(top) + 'px';
+        popEl.style.visibility = 'visible';
+    }
+
+    function pcxOpenPopover(anchorEl, popEl, minWidth, onClose) {
+        const wasSame = pcxActivePopover && pcxActivePopover.anchor === anchorEl;
+        pcxClosePopovers();
+        if (wasSame) return false;
+
+        popEl.classList.add('pcx', 'pcx-popover');
+        pcxPopoverHost().appendChild(popEl);
+        anchorEl.classList.add('is-open');
+        pcxPositionPopover(anchorEl, popEl, minWidth);
+
+        const onDown = (e) => {
+            if (!popEl.contains(e.target) && !anchorEl.contains(e.target)) pcxClosePopovers();
+        };
+        const onKey = (e) => {
+            if (e.key === 'Escape') {
+                e.stopPropagation();
+                pcxClosePopovers();
+            }
+        };
+        const onResize = () => pcxClosePopovers();
+        document.addEventListener('mousedown', onDown, true);
+        document.addEventListener('keydown', onKey, true);
+        window.addEventListener('resize', onResize);
+
+        pcxActivePopover = {
+            el: popEl,
+            anchor: anchorEl,
+            onClose,
+            cleanup: () => {
+                document.removeEventListener('mousedown', onDown, true);
+                document.removeEventListener('keydown', onKey, true);
+                window.removeEventListener('resize', onResize);
+            }
+        };
+        return true;
+    }
+
+    function pcxEnhanceSelect(selectEl, opts = {}) {
+        if (!selectEl || selectEl.dataset.pcxEnhanced === '1') return;
+        selectEl.dataset.pcxEnhanced = '1';
+        selectEl.style.display = 'none';
+
+        const wrap = document.createElement('div');
+        wrap.className = 'pcx-sel';
+        if (selectEl.style.flex) wrap.style.flex = selectEl.style.flex;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'pcx-sel__btn';
+        btn.innerHTML = `<span class="pcx-sel__val"><span class="pcx-sel__dot" style="display:none;"></span><span class="pcx-sel__txt"></span></span>`
+            + `<span class="pcx-sel__chev"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg></span>`;
+        wrap.appendChild(btn);
+        selectEl.parentNode.insertBefore(wrap, selectEl.nextSibling);
+
+        const dots = opts.dots || null;
+        const syncLabel = () => {
+            const opt = selectEl.options[selectEl.selectedIndex];
+            const val = selectEl.value;
+            btn.querySelector('.pcx-sel__txt').textContent = opt ? opt.textContent : '';
+            const dotEl = btn.querySelector('.pcx-sel__dot');
+            if (dots && dots[val]) {
+                dotEl.style.display = 'inline-block';
+                dotEl.style.background = dots[val];
+            } else {
+                dotEl.style.display = 'none';
+            }
+        };
+        syncLabel();
+        selectEl.addEventListener('change', syncLabel);
+
+        btn.onclick = () => {
+            const menu = document.createElement('div');
+            menu.className = 'pcx-sel__menu';
+            Array.from(selectEl.options).forEach(opt => {
+                const item = document.createElement('button');
+                item.type = 'button';
+                item.className = 'pcx-sel__opt' + (opt.value === selectEl.value ? ' is-selected' : '');
+                const dotHtml = dots && dots[opt.value]
+                    ? `<span class="pcx-sel__dot" style="background:${dots[opt.value]}"></span>`
+                    : '';
+                item.innerHTML = `<span class="pcx-sel__val">${dotHtml}<span class="pcx-sel__txt">${escHtml(opt.textContent)}</span></span>`
+                    + (opt.value === selectEl.value ? `<span>${ICONS.check}</span>` : '');
+                item.onclick = () => {
+                    selectEl.value = opt.value;
+                    syncLabel();
+                    pcxClosePopovers();
+                    selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+                };
+                menu.appendChild(item);
+            });
+            pcxOpenPopover(btn, menu, Math.max(btn.getBoundingClientRect().width, 190));
+        };
+    }
+
+    function pcxYmd(year, month0, day) {
+        const mm = String(month0 + 1).padStart(2, '0');
+        const dd = String(day).padStart(2, '0');
+        return `${year}-${mm}-${dd}`;
+    }
+
+    function pcxParseYmd(str) {
+        const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(str || '').trim());
+        if (!m) return null;
+        const y = +m[1], mo = +m[2] - 1, d = +m[3];
+        const dt = new Date(y, mo, d);
+        if (dt.getFullYear() !== y || dt.getMonth() !== mo || dt.getDate() !== d) return null;
+        return { y, m: mo, d };
+    }
+
+    function pcxEnhanceDateInput(inputEl, opts = {}) {
+        if (!inputEl || inputEl.dataset.pcxEnhanced === '1') return;
+        inputEl.dataset.pcxEnhanced = '1';
+        inputEl.type = 'hidden';
+
+        const placeholder = opts.placeholder || 'Не ограничен';
+        const wrap = document.createElement('div');
+        wrap.className = 'pcx-date';
+        if (inputEl.style.flex) wrap.style.flex = inputEl.style.flex;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'pcx-date__btn';
+        btn.innerHTML = `<span class="pcx-date__val"><span class="pcx-date__txt"></span></span>`
+            + `<span class="pcx-date__tools">`
+            + `<span class="pcx-date__clear" title="Очистить" style="display:none;">×</span>`
+            + `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="3.2" width="11.6" height="10.6" rx="2"/><path d="M5.2 1.8v2.5M10.8 1.8v2.5M2.2 6.6h11.6"/></svg>`
+            + `</span>`;
+        wrap.appendChild(btn);
+        inputEl.parentNode.insertBefore(wrap, inputEl.nextSibling);
+
+        const txtEl = btn.querySelector('.pcx-date__txt');
+        const clrEl = btn.querySelector('.pcx-date__clear');
+        const syncDateLabel = () => {
+            const p = pcxParseYmd(inputEl.value);
+            if (p) {
+                txtEl.textContent = `${String(p.d).padStart(2, '0')}.${String(p.m + 1).padStart(2, '0')}.${p.y}`;
+                txtEl.classList.remove('is-placeholder');
+                clrEl.style.display = 'inline-flex';
+            } else {
+                txtEl.textContent = placeholder;
+                txtEl.classList.add('is-placeholder');
+                clrEl.style.display = 'none';
+            }
+        };
+        syncDateLabel();
+
+        clrEl.onclick = (e) => {
+            e.stopPropagation();
+            inputEl.value = '';
+            syncDateLabel();
+            pcxClosePopovers();
+            inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+        };
+
+        const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
+        const WDAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+
+        btn.onclick = () => {
+            const now = new Date();
+            const todayYmd = pcxYmd(now.getFullYear(), now.getMonth(), now.getDate());
+            const init = pcxParseYmd(inputEl.value) || { y: now.getFullYear(), m: now.getMonth(), d: now.getDate() };
+            let viewY = init.y;
+            let viewM = init.m;
+
+            const cal = document.createElement('div');
+            cal.className = 'pcx-cal';
+
+            const renderCal = () => {
+                const selectedYmd = inputEl.value.trim();
+                const firstWd = (new Date(viewY, viewM, 1).getDay() + 6) % 7;
+                const cells = [];
+                for (let i = 0; i < 42; i++) {
+                    const dt = new Date(viewY, viewM, 1 - firstWd + i);
+                    const ymd = pcxYmd(dt.getFullYear(), dt.getMonth(), dt.getDate());
+                    const cls = ['pcx-cal__day'];
+                    if (dt.getMonth() !== viewM) cls.push('is-out');
+                    if (ymd === todayYmd) cls.push('is-today');
+                    if (ymd === selectedYmd) cls.push('is-selected');
+                    cells.push(`<button type="button" class="${cls.join(' ')}" data-cal-ymd="${ymd}">${dt.getDate()}</button>`);
+                }
+
+                cal.innerHTML = `
+                    <div class="pcx-cal__head">
+                        <button type="button" class="pcx-cal__nav" data-cal-nav="-12" title="Год назад">«</button>
+                        <button type="button" class="pcx-cal__nav" data-cal-nav="-1" title="Месяц назад">‹</button>
+                        <div class="pcx-cal__title">${MONTHS[viewM]} ${viewY}</div>
+                        <button type="button" class="pcx-cal__nav" data-cal-nav="1" title="Месяц вперёд">›</button>
+                        <button type="button" class="pcx-cal__nav" data-cal-nav="12" title="Год вперёд">»</button>
+                    </div>
+                    <div class="pcx-cal__wk">${WDAYS.map(w => `<span>${w}</span>`).join('')}</div>
+                    <div class="pcx-cal__days">${cells.join('')}</div>
+                    <div class="pcx-cal__foot">
+                        <button type="button" class="pcx-cal__quick" data-cal-off="0">Сегодня</button>
+                        <button type="button" class="pcx-cal__quick" data-cal-off="7">+7 дн</button>
+                        <button type="button" class="pcx-cal__quick" data-cal-off="30">+30 дн</button>
+                        <button type="button" class="pcx-cal__quick" data-cal-clr="1">Очистить</button>
+                    </div>`;
+
+                cal.querySelectorAll('[data-cal-nav]').forEach(nb => {
+                    nb.onclick = () => {
+                        const d = new Date(viewY, viewM + Number(nb.dataset.calNav), 1);
+                        viewY = d.getFullYear();
+                        viewM = d.getMonth();
+                        renderCal();
+                    };
+                });
+                cal.querySelectorAll('[data-cal-ymd]').forEach(db => {
+                    db.onclick = () => {
+                        inputEl.value = db.dataset.calYmd;
+                        syncDateLabel();
+                        pcxClosePopovers();
+                        inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+                    };
+                });
+                cal.querySelectorAll('[data-cal-off]').forEach(qb => {
+                    qb.onclick = () => {
+                        const dt = new Date();
+                        dt.setDate(dt.getDate() + Number(qb.dataset.calOff));
+                        inputEl.value = pcxYmd(dt.getFullYear(), dt.getMonth(), dt.getDate());
+                        syncDateLabel();
+                        pcxClosePopovers();
+                        inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+                    };
+                });
+                cal.querySelector('[data-cal-clr]').onclick = () => {
+                    inputEl.value = '';
+                    syncDateLabel();
+                    pcxClosePopovers();
+                    inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+                };
+            };
+
+            renderCal();
+            pcxOpenPopover(btn, cal, 296);
+        };
+    }
+
+    function pcxEnhanceCombo(inputEl, items) {
+        if (!inputEl || inputEl.dataset.pcxEnhanced === '1') return;
+        inputEl.dataset.pcxEnhanced = '1';
+
+        let menu = null;
+        const renderOptions = () => {
+            if (!menu) return;
+            const q = inputEl.value.trim().toLowerCase();
+            const list = (items || []).filter(p => {
+                if (!q) return true;
+                return String(p.code || '').toLowerCase().includes(q) || String(p.description || '').toLowerCase().includes(q);
+            }).slice(0, 40);
+
+            if (list.length === 0) {
+                menu.innerHTML = `<div class="pcx-vx-muted" style="padding: 8px 10px;">Промокоды не найдены</div>`;
+                return;
+            }
+            menu.innerHTML = list.map(p => {
+                const disc = p.discount ? (p.discountType === 'процент' ? `${p.discount}%` : `${p.discount} ₽`) : '';
+                const desc = p.description ? `<span class="pcx-combo-opt__desc">${escHtml(p.description)}</span>` : '';
+                return `<button type="button" class="pcx-combo-opt" data-combo-val="${escHtml(p.code)}">
+                    <span class="pcx-combo-opt__left"><span class="pcx-combo-opt__code">${escHtml(p.code)}</span>${desc}</span>
+                    ${disc ? `<span class="pcx-combo-opt__disc">-${escHtml(disc)}</span>` : ''}
+                </button>`;
+            }).join('');
+            menu.querySelectorAll('[data-combo-val]').forEach(opt => {
+                opt.onclick = () => {
+                    inputEl.value = opt.dataset.comboVal;
+                    pcxClosePopovers();
+                    inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+                };
+            });
+        };
+
+        const openMenu = () => {
+            if (pcxActivePopover && pcxActivePopover.anchor === inputEl && menu) {
+                renderOptions();
+                pcxPositionPopover(inputEl, menu, Math.max(inputEl.getBoundingClientRect().width, 280));
+                return;
+            }
+            menu = document.createElement('div');
+            menu.className = 'pcx-combo-menu';
+            renderOptions();
+            pcxOpenPopover(inputEl, menu, Math.max(inputEl.getBoundingClientRect().width, 280), () => {
+                menu = null;
+            });
+        };
+
+        inputEl.addEventListener('focus', openMenu);
+        inputEl.addEventListener('click', () => {
+            if (!pcxActivePopover || pcxActivePopover.anchor !== inputEl) openMenu();
+        });
+        inputEl.addEventListener('input', openMenu);
     }
 
     async function openCampaignEditorModal(existing, onSaved) {
@@ -7482,48 +7948,60 @@
         let pendingBroadcast = [];
         let pendingReply = [];
 
+        const host = document.getElementById('promo-codes-overlay') || document.body;
         const overlay = document.createElement('div');
         overlay.className = 'pcx pcx-vx-modal-overlay';
         const modal = document.createElement('div');
-        modal.className = 'pcx-vx-modal';
+        modal.className = 'pcx-vx-modal pcx-cmp-modal';
         overlay.appendChild(modal);
-        document.body.appendChild(overlay);
-        const close = () => overlay.remove();
+        host.appendChild(overlay);
+        const close = () => {
+            pcxClosePopovers();
+            overlay.remove();
+        };
         overlay.onclick = (e) => { if (e.target === overlay) close(); };
 
         modal.innerHTML = `
-            <button class="pcx-iconbtn pcx-vx-modal__close" title="Закрыть">${ICONS.close}</button>
-            <h3 class="pcx-vx-modal__title">${isEdit ? 'Редактировать акцию' : 'Новая акция и рассылка'}</h3>
-            <div class="pcx-vx" style="margin-top: 14px;">
-                <div class="pcx-vx-form">
-                    <div class="pcx-vx-field">
-                        <label>Название акции</label>
-                        <input type="text" id="cmp-ed-title" placeholder="Весенняя акция 15%" value="${escHtml(c.title)}">
-                    </div>
-                    <div class="pcx-vx-field">
-                        <label>Статус и срок показа менеджерам</label>
-                        <div class="pcx-vx-row">
-                            <select id="cmp-ed-status" style="flex: 1 1 120px;">
+            <div class="pcx-cmp-modal__head">
+                <h3 class="pcx-vx-modal__title">${isEdit ? 'Редактировать акцию' : 'Новая акция и рассылка'}</h3>
+                <button type="button" class="pcx-iconbtn" id="cmp-ed-x" title="Закрыть">${ICONS.close}</button>
+            </div>
+            <div class="pcx-cmp-modal__body">
+                <div class="pcx-cmp-sec">
+                    <h4 class="pcx-cmp-sec__title">Основное</h4>
+                    <div class="pcx-cmp-grid-3">
+                        <div class="pcx-vx-field">
+                            <label>Название акции</label>
+                            <input type="text" id="cmp-ed-title" placeholder="Весенняя акция 15%" value="${escHtml(c.title)}">
+                        </div>
+                        <div class="pcx-vx-field">
+                            <label>Статус</label>
+                            <select id="cmp-ed-status">
                                 <option value="active" ${c.status === 'active' ? 'selected' : ''}>Активна</option>
                                 <option value="draft" ${c.status === 'draft' ? 'selected' : ''}>Черновик</option>
                                 <option value="archived" ${c.status === 'archived' ? 'selected' : ''}>Архив</option>
                             </select>
-                            <input type="date" id="cmp-ed-valid" value="${escHtml(c.valid_until || '')}" style="flex: 1 1 130px;">
+                        </div>
+                        <div class="pcx-vx-field">
+                            <label>Показывать менеджерам до</label>
+                            <input type="text" id="cmp-ed-valid" value="${escHtml(c.valid_until || '')}">
                         </div>
                     </div>
                 </div>
 
-                <div class="pcx-vx-action">
-                    <div class="pcx-vx-action__title">Промокод акции (автоматически заведётся в базе и amoCRM)</div>
-                    <div class="pcx-vx-pills" id="cmp-ed-promo-mode">
-                        <button type="button" class="pcx-vx-pill${promoMode === 'none' ? ' is-active' : ''}" data-pm="none">Без промокода</button>
-                        <button type="button" class="pcx-vx-pill${promoMode === 'existing' ? ' is-active' : ''}" data-pm="existing">Существующий</button>
-                        <button type="button" class="pcx-vx-pill${promoMode === 'new' ? ' is-active' : ''}" data-pm="new">Создать новый</button>
+                <div class="pcx-cmp-sec">
+                    <div class="pcx-cmp-sec__head">
+                        <h4 class="pcx-cmp-sec__title">Промокод акции (автоматически заведётся в базе и amoCRM)</h4>
+                        <div class="pcx-cmp-seg" id="cmp-ed-promo-mode">
+                            <button type="button" class="pcx-vx-pill${promoMode === 'none' ? ' is-active' : ''}" data-pm="none">Без промокода</button>
+                            <button type="button" class="pcx-vx-pill${promoMode === 'existing' ? ' is-active' : ''}" data-pm="existing">Существующий</button>
+                            <button type="button" class="pcx-vx-pill${promoMode === 'new' ? ' is-active' : ''}" data-pm="new">Создать новый</button>
+                        </div>
                     </div>
                     <div id="cmp-ed-promo-existing" style="display:${promoMode === 'existing' ? 'block' : 'none'};">
-                        <div class="pcx-vx-row">
-                            <input type="text" id="cmp-ed-promo-code" list="cmp-promo-datalist" placeholder="Введите или выберите код" value="${escHtml(c.promo_code)}">
-                            <datalist id="cmp-promo-datalist">${promoCodesCache.map(p => `<option value="${escHtml(p.code)}">`).join('')}</datalist>
+                        <div class="pcx-vx-field">
+                            <label>Выберите или введите промокод из базы</label>
+                            <input type="text" id="cmp-ed-promo-code" placeholder="Начните вводить код..." autocomplete="off" value="${escHtml(c.promo_code)}">
                         </div>
                     </div>
                     <div id="cmp-ed-promo-new" class="pcx-vx-form" style="display:${promoMode === 'new' ? 'grid' : 'none'};">
@@ -7543,44 +8021,78 @@
                             </select>
                         </div>
                         <div class="pcx-vx-field"><label>Мин. сумма заказа (необяз.)</label><input type="number" id="cmp-np-min" placeholder="3000"></div>
-                        <div class="pcx-vx-field"><label>Срок действия (необяз.)</label><input type="date" id="cmp-np-exp"></div>
+                        <div class="pcx-vx-field"><label>Срок действия (необяз.)</label><input type="text" id="cmp-np-exp"></div>
                         <div class="pcx-vx-field"><label>Макс. использований</label><input type="number" id="cmp-np-max" placeholder="100"></div>
                         <div class="pcx-vx-field"><label>Описание</label><input type="text" id="cmp-np-desc" placeholder="Акция для рассылки"></div>
                     </div>
                 </div>
 
-                <div class="pcx-vx-field">
-                    <label>Текст рассылки (уйдёт в ВК, Telegram и MAX)</label>
-                    <textarea id="cmp-ed-btext" rows="4" placeholder="Текст акции...">${escHtml(c.broadcast_text)}</textarea>
-                    <div class="pcx-vx-row">
-                        <label class="pcx-btn pcx-btn--secondary" style="cursor: pointer;">+ Фото рассылки (до 3)<input type="file" id="cmp-ed-bfiles" accept="image/jpeg,image/png,image/webp" multiple style="display:none;"></label>
+                <div class="pcx-cmp-sec">
+                    <h4 class="pcx-cmp-sec__title">Сообщение рассылки (ВК, Telegram и MAX)</h4>
+                    <div class="pcx-vx-field">
+                        <label>Текст рассылки</label>
+                        <textarea id="cmp-ed-btext" rows="4" placeholder="Текст акции...">${escHtml(c.broadcast_text)}</textarea>
                     </div>
-                    <div class="pcx-cmp-thumbs" id="cmp-ed-bthumbs"></div>
+                    <div class="pcx-vx-field">
+                        <div class="pcx-vx-row">
+                            <label class="pcx-btn pcx-btn--secondary">+ Фото рассылки (до 3)<input type="file" id="cmp-ed-bfiles" accept="image/jpeg,image/png,image/webp" multiple style="display:none;"></label>
+                            <span class="pcx-vx-muted">JPG, PNG или WebP до 10 МБ</span>
+                        </div>
+                        <div class="pcx-cmp-thumbs" id="cmp-ed-bthumbs"></div>
+                    </div>
+                    <div class="pcx-vx-field">
+                        <div class="pcx-vx-row pcx-vx-between">
+                            <label>Текст на кнопке (пусто - без кнопки)</label>
+                            <span class="pcx-cmp-counter" id="cmp-ed-btn-cnt">0 / 40 для ВК</span>
+                        </div>
+                        <input type="text" id="cmp-ed-btn" maxlength="64" placeholder="Получить подборку" value="${escHtml(c.button_label)}">
+                    </div>
                 </div>
 
-                <div class="pcx-vx-field">
-                    <label>Текст на кнопке (до 40 символов для ВК; пусто - без кнопки)</label>
-                    <input type="text" id="cmp-ed-btn" maxlength="64" placeholder="Получить подборку" value="${escHtml(c.button_label)}">
-                </div>
-
-                <div class="pcx-vx-field">
-                    <label>Ответ после нажатия кнопки (и текст для менеджеров в чате)</label>
-                    <textarea id="cmp-ed-rtext" rows="3" placeholder="Вот наша весенняя подборка!">${escHtml(c.reply_text)}</textarea>
-                    <div class="pcx-vx-row">
-                        <label class="pcx-btn pcx-btn--secondary" style="cursor: pointer;">+ Фото ответа / каталога (до 5)<input type="file" id="cmp-ed-rfiles" accept="image/jpeg,image/png,image/webp" multiple style="display:none;"></label>
+                <div class="pcx-cmp-sec">
+                    <h4 class="pcx-cmp-sec__title">Ответ после нажатия кнопки (и для менеджеров в чате)</h4>
+                    <div class="pcx-vx-field">
+                        <label>Текст ответа клиенту</label>
+                        <textarea id="cmp-ed-rtext" rows="3" placeholder="Вот наша весенняя подборка!">${escHtml(c.reply_text)}</textarea>
                     </div>
-                    <div class="pcx-cmp-thumbs" id="cmp-ed-rthumbs"></div>
+                    <div class="pcx-vx-field">
+                        <div class="pcx-vx-row">
+                            <label class="pcx-btn pcx-btn--secondary">+ Фото ответа / каталога (до 5)<input type="file" id="cmp-ed-rfiles" accept="image/jpeg,image/png,image/webp" multiple style="display:none;"></label>
+                            <span class="pcx-vx-muted">Отправляются клиенту после нажатия кнопки и менеджерами из сделки</span>
+                        </div>
+                        <div class="pcx-cmp-thumbs" id="cmp-ed-rthumbs"></div>
+                    </div>
                 </div>
 
                 <div id="cmp-ed-err"></div>
-                <div class="pcx-vx-actions">
-                    <button type="button" class="pcx-btn pcx-btn--secondary" id="cmp-ed-cancel">Отмена</button>
-                    <button type="button" class="pcx-btn pcx-btn--primary" id="cmp-ed-save">Сохранить акцию</button>
-                </div>
+            </div>
+            <div class="pcx-cmp-modal__foot">
+                <button type="button" class="pcx-btn pcx-btn--secondary" id="cmp-ed-cancel">Отмена</button>
+                <button type="button" class="pcx-btn pcx-btn--primary" id="cmp-ed-save">Сохранить акцию</button>
             </div>`;
 
-        modal.querySelector('.pcx-vx-modal__close').onclick = close;
+        document.getElementById('cmp-ed-x').onclick = close;
         document.getElementById('cmp-ed-cancel').onclick = close;
+        modal.querySelector('.pcx-cmp-modal__body').addEventListener('scroll', pcxClosePopovers);
+
+        pcxEnhanceSelect(document.getElementById('cmp-ed-status'), {
+            dots: { active: '#2E9E63', draft: '#9C9CA8', archived: '#D64545' }
+        });
+        pcxEnhanceDateInput(document.getElementById('cmp-ed-valid'), { placeholder: 'Без ограничения' });
+        pcxEnhanceSelect(document.getElementById('cmp-np-type'));
+        pcxEnhanceSelect(document.getElementById('cmp-np-dtype'));
+        pcxEnhanceDateInput(document.getElementById('cmp-np-exp'), { placeholder: 'Без срока' });
+        pcxEnhanceCombo(document.getElementById('cmp-ed-promo-code'), promoCodesCache);
+
+        const btnInput = document.getElementById('cmp-ed-btn');
+        const btnCnt = document.getElementById('cmp-ed-btn-cnt');
+        const updateBtnCounter = () => {
+            const len = btnInput.value.trim().length;
+            btnCnt.textContent = `${len} / 40 для ВК`;
+            btnCnt.className = 'pcx-cmp-counter' + (len > 40 ? ' is-over' : (len >= 34 ? ' is-warn' : ''));
+        };
+        updateBtnCounter();
+        btnInput.addEventListener('input', updateBtnCounter);
 
         const renderEditorThumbs = () => {
             const draw = (boxId, kept, pending, maxCount) => {
@@ -7888,6 +8400,7 @@
     }
 
     function closePromoModal() {
+        pcxClosePopovers();
         cmpStopPolling();
         const overlay = document.getElementById('promo-codes-overlay');
         if (overlay) {
