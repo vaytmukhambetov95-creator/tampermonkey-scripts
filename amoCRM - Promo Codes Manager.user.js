@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         amoCRM - Promo Codes & Bonus Manager
 // @namespace    http://tampermonkey.net/
-// @version      3.12.6
+// @version      3.12.7
 // @description  Управление промокодами, бонусными баллами, подарочными сертификатами и подписками в amoCRM: проверка, списание, аналитика кэшбека, применения промокодов и замен по флористам
 // @author       Вы
 // @match        https://*.amocrm.ru/*
@@ -714,6 +714,21 @@
                 .pcx-check-layout.has-quick { grid-template-columns: 1fr; }
                 .pcx-check-layout.has-quick #pcx-check-campaigns { order: -1; }
             }
+            .pcx-cmp-arch { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
+            #promo-codes-overlay button.pcx-cmp-arch__toggle {
+                width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+                padding: 10px 14px !important; height: auto !important;
+                background: var(--pcx-surface-2); border: 1px solid var(--pcx-border); border-radius: 12px !important;
+                color: var(--pcx-text-2); font-size: 13.5px !important; font-weight: 600 !important; cursor: pointer;
+            }
+            #promo-codes-overlay button.pcx-cmp-arch__toggle:hover { background: #EEEEF2; color: var(--pcx-text); filter: none !important; }
+            .pcx-cmp-arch__list { display: flex; flex-direction: column; gap: 6px; padding: 10px;
+                background: var(--pcx-surface-2); border: 1px solid var(--pcx-border); border-radius: 12px; }
+            .pcx-cmp-arch__row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+                padding: 9px 12px; background: var(--pcx-surface); border: 1px solid var(--pcx-border); border-radius: 10px; }
+            .pcx-cmp-arch__info { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+            .pcx-cmp-arch__title { font-size: 13.5px; font-weight: 600; color: var(--pcx-text); }
+            #promo-codes-overlay .pcx-cmp-arch button.pcx-btn--sm { height: 30px; padding: 0 10px !important; font-size: 12.5px !important; }
 
             /* Кастомные выпадающие списки, календарь и выбор промокода */
             .pcx-sel { position: relative; width: 100%; }
@@ -6885,6 +6900,7 @@
     let cmpRunStateByCamp = new Map();
     let cmpQuickCache = null;
     let cmpQuickCacheTs = 0;
+    let cmpShowArchive = false;
 
     function cmpStopPolling() {
         if (cmpPollTimer) {
@@ -6936,7 +6952,7 @@
             cmpStopPolling();
             return;
         }
-        const visible = cmpList.slice(0, 12);
+        const visible = cmpList.filter(c => c.status !== 'archived').slice(0, 12);
         const ids = Array.isArray(campIds) && campIds.length > 0
             ? campIds
             : visible.filter(c => (c.runs || []).some(r => r.state === 'queued' || r.state === 'running')).map(c => c.id);
@@ -6965,7 +6981,7 @@
     }
 
     function cmpStartRunsPolling() {
-        const visible = cmpList.slice(0, 12);
+        const visible = cmpList.filter(c => c.status !== 'archived').slice(0, 12);
         const hasActive = visible.some(c => (c.runs || []).some(r => r.state === 'queued' || r.state === 'running'));
         if (!hasActive) {
             cmpStopPolling();
@@ -7357,7 +7373,7 @@
     }
 
     function cmpStatusBadge(c) {
-        const map = { active: ['Активна', 'active'], draft: ['Черновик', 'exhausted'], archived: ['Архив', 'blocked'] };
+        const map = { active: ['Активна', 'active'], draft: ['Черновик', 'exhausted'], archived: ['Архив', 'exhausted'] };
         const [label, cls] = map[c.status] || [c.status, 'exhausted'];
         return `<span class="pcx-vx-badge pcx-vx-badge--${cls}">${label}</span>`;
     }
@@ -7486,13 +7502,15 @@
     }
 
     async function renderCampaignsManagePanel(panel) {
+        const activeList = cmpList.filter(c => c.status !== 'archived');
+        const archivedList = cmpList.filter(c => c.status === 'archived');
         if (cmpList.length === 0) {
             panel.innerHTML = `<div class="pcx-vx-empty"><div class="pcx-vx-empty__title">Акций пока нет</div>
                 <div class="pcx-vx-empty__text">Нажмите «+ Новая акция», чтобы создать промокод, текст и подборку сразу для всех каналов</div></div>`;
             return;
         }
-        // Подгружаем актуальные запуски для неархивных акций (или первых 10).
-        const visible = cmpList.slice(0, 12);
+        // Подгружаем актуальные запуски только для неархивных акций (первых 12).
+        const visible = activeList.slice(0, 12);
         await Promise.all(visible.map(async c => {
             try {
                 const r = await loyaltyRequest('GET', `/api/v1/campaigns/${c.id}/runs`);
@@ -7531,7 +7549,7 @@
         };
         const initVkTest = cmpGetTestTarget('vk');
 
-        panel.innerHTML = visible.map(c => {
+        const activeHtml = visible.length ? visible.map(c => {
             const sel = cmpRunSelection(c.id);
             const filteredGroups = vkGroups.filter(g => !sel.vkFilter || g.name.toLowerCase().includes(sel.vkFilter.toLowerCase()));
             const runsHtml = cmpRenderRunsHtml(c.runs || []);
@@ -7549,7 +7567,7 @@
                         </div>
                         <div class="pcx-vx-row">
                             <button class="pcx-btn pcx-btn--secondary" data-cmp-edit="${c.id}">Редактировать</button>
-                            ${c.status !== 'archived' ? `<button class="pcx-btn pcx-btn--danger" data-cmp-del="${c.id}">Архив</button>` : ''}
+                            <button class="pcx-btn pcx-btn--danger" data-cmp-del="${c.id}">В архив</button>
                         </div>
                     </div>
 
@@ -7648,9 +7666,83 @@
 
                     <div class="pcx-cmp-runs" data-cmp-runs="${c.id}"${runsHtml ? '' : ' style="display:none;"'}>${runsHtml}</div>
                 </div>`;
-        }).join('');
+        }).join('') : `<div class="pcx-vx-empty"><div class="pcx-vx-empty__title">Активных акций нет</div>
+            <div class="pcx-vx-empty__text">Нажмите «+ Новая акция» или верните нужную акцию из архива ниже</div></div>`;
+
+        const archiveHtml = archivedList.length ? `
+            <div class="pcx-cmp-arch">
+                <button type="button" class="pcx-cmp-arch__toggle" data-cmp-arch-toggle>
+                    <span>Архив (${archivedList.length})</span>
+                    <span class="pcx-vx-muted" data-cmp-arch-lbl>${cmpShowArchive ? 'Скрыть' : 'Показать'}</span>
+                </button>
+                <div class="pcx-cmp-arch__list" data-cmp-arch-list style="display:${cmpShowArchive ? 'flex' : 'none'};">
+                    ${archivedList.map(c => `
+                        <div class="pcx-cmp-arch__row">
+                            <div class="pcx-cmp-arch__info">
+                                <span class="pcx-cmp-arch__title">${escHtml(c.title)}</span>
+                                ${cmpStatusBadge(c)}
+                                ${c.promo_code ? `<span class="pcx-vx-badge pcx-vx-badge--active">${escHtml(c.promo_code)}</span>` : ''}
+                                ${c.valid_until ? `<span class="pcx-vx-muted">до ${escHtml(vxPlanDate(c.valid_until))}</span>` : ''}
+                            </div>
+                            <div class="pcx-vx-row">
+                                <button type="button" class="pcx-btn pcx-btn--secondary pcx-btn--sm" data-cmp-restore="${c.id}">Вернуть</button>
+                                <button type="button" class="pcx-btn pcx-btn--ghost pcx-btn--sm" data-cmp-arch-stats="${c.id}">Статистика</button>
+                                <button type="button" class="pcx-btn pcx-btn--ghost pcx-btn--sm" data-cmp-edit="${c.id}">Редактировать</button>
+                            </div>
+                        </div>`).join('')}
+                </div>
+            </div>` : '';
+
+        panel.innerHTML = activeHtml + archiveHtml;
 
         cmpHydrateImages(panel);
+
+        const archToggle = panel.querySelector('[data-cmp-arch-toggle]');
+        if (archToggle) {
+            archToggle.onclick = () => {
+                cmpShowArchive = !cmpShowArchive;
+                const listEl = panel.querySelector('[data-cmp-arch-list]');
+                const labelEl = panel.querySelector('[data-cmp-arch-lbl]');
+                if (listEl) listEl.style.display = cmpShowArchive ? 'flex' : 'none';
+                if (labelEl) labelEl.textContent = cmpShowArchive ? 'Скрыть' : 'Показать';
+            };
+        }
+        panel.querySelectorAll('[data-cmp-restore]').forEach(btn => {
+            btn.onclick = async () => {
+                const c = cmpList.find(x => x.id === Number(btn.dataset.cmpRestore));
+                if (!c) return;
+                btn.disabled = true;
+                try {
+                    await loyaltyRequest('PUT', `/api/v1/campaigns/${c.id}`, {
+                        title: c.title,
+                        promo_code: c.promo_code || '',
+                        status: 'active',
+                        valid_until: c.valid_until || '',
+                        broadcast_text: c.broadcast_text || '',
+                        button_label: c.button_label || '',
+                        reply_text: c.reply_text || ''
+                    });
+                    cmpQuickCache = null;
+                    showNotification('Акция возвращена в активные', 'success');
+                    await renderCampaignsSubpanel(true, true);
+                } catch (err) {
+                    showNotification('Ошибка: ' + err.message, 'error');
+                    if (btn.isConnected) btn.disabled = false;
+                }
+            };
+        });
+        panel.querySelectorAll('[data-cmp-arch-stats]').forEach(btn => {
+            btn.onclick = async () => {
+                cmpStopPolling();
+                cmpSelectedStatsId = Number(btn.dataset.cmpArchStats);
+                cmpSubtab = 'stats';
+                const tabRoot = document.getElementById('cmp-subtabs');
+                if (tabRoot) {
+                    tabRoot.querySelectorAll('[data-cmp-tab]').forEach(b => b.classList.toggle('is-active', b.dataset.cmpTab === 'stats'));
+                }
+                await renderCampaignsSubpanel(true, false);
+            };
+        });
 
         // Привязываем события карточек.
         panel.querySelectorAll('[data-cmp-edit]').forEach(btn => {
@@ -7926,8 +8018,12 @@
             panel.innerHTML = `<div class="pcx-vx-empty"><div class="pcx-vx-empty__title">Пока нет акций для отчёта</div></div>`;
             return;
         }
-        if (!cmpSelectedStatsId || !cmpList.some(c => c.id === cmpSelectedStatsId)) {
-            cmpSelectedStatsId = cmpList[0].id;
+        const sortedForStats = [
+            ...cmpList.filter(c => c.status !== 'archived'),
+            ...cmpList.filter(c => c.status === 'archived')
+        ];
+        if (!cmpSelectedStatsId || !sortedForStats.some(c => c.id === cmpSelectedStatsId)) {
+            cmpSelectedStatsId = sortedForStats[0].id;
         }
         let st = cmpStatsCache.get(cmpSelectedStatsId);
         if (!st || forceRefresh) {
@@ -7949,7 +8045,7 @@
             <div class="pcx-vx-block">
                 <div class="pcx-vx-filters">
                     <select id="cmp-stats-select" style="flex: 1 1 260px;">
-                        ${cmpList.map(c => `<option value="${c.id}" ${c.id === cmpSelectedStatsId ? 'selected' : ''}>${escHtml(c.title)}${c.promo_code ? ' (' + escHtml(c.promo_code) + ')' : ''}</option>`).join('')}
+                        ${sortedForStats.map(c => `<option value="${c.id}" ${c.id === cmpSelectedStatsId ? 'selected' : ''}>${escHtml(c.title)}${c.promo_code ? ' (' + escHtml(c.promo_code) + ')' : ''}${c.status === 'archived' ? ' [архив]' : ''}</option>`).join('')}
                     </select>
                     <button class="pcx-btn pcx-btn--primary" id="cmp-stats-refresh">Обновить продажи из amoCRM</button>
                 </div>
