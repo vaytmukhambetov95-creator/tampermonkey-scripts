@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         amoCRM - Promo Codes & Bonus Manager
 // @namespace    http://tampermonkey.net/
-// @version      3.12.4
+// @version      3.12.5
 // @description  Управление промокодами, бонусными баллами, подарочными сертификатами и подписками в amoCRM: проверка, списание, аналитика кэшбека, применения промокодов и замен по флористам
 // @author       Вы
 // @match        https://*.amocrm.ru/*
@@ -6853,6 +6853,7 @@
     let cmpAudiences = null;
     let cmpMediaUrls = new Map();
     let cmpPollTimer = null;
+    let cmpPollInFlight = false;
     let cmpSelectedStatsId = 0;
     let cmpStatsCache = new Map();
     let cmpRunStateByCamp = new Map();
@@ -6862,6 +6863,96 @@
             clearInterval(cmpPollTimer);
             cmpPollTimer = null;
         }
+        cmpPollInFlight = false;
+    }
+
+    function cmpRenderRunsHtml(runs) {
+        return (runs || []).slice(0, 5).map(r => {
+            const pct = r.total_count > 0 ? Math.min(100, Math.round(((r.sent_count + r.skipped_count + r.error_count) / r.total_count) * 100)) : 0;
+            const chName = { vk: 'ВКонтакте', tg: 'Telegram', max: 'MAX' }[r.channel] || r.channel;
+            const modeName = r.mode === 'test' ? 'Тест' : 'Рассылка';
+            const activeRun = r.state === 'queued' || r.state === 'running';
+            return `
+                <div class="pcx-cmp-run">
+                    <div>
+                        <b>${chName} (${modeName})</b> ${cmpRunStateBadge(r.state)}
+                        <span class="pcx-vx-muted" style="margin-left: 6px;">Отправлено: ${r.sent_count}${r.total_count ? ' из ' + r.total_count : ''}${r.skipped_count ? ', пропущено: ' + r.skipped_count : ''}${r.error_count ? ', ошибок: ' + r.error_count : ''}</span>
+                        ${r.last_error ? `<div class="pcx-vx-muted pcx-vx-danger">${escHtml(r.last_error)}</div>` : ''}
+                    </div>
+                    ${activeRun ? `<button class="pcx-btn pcx-btn--danger" data-cmp-cancel-run="${r.id}">Остановить</button>` : ''}
+                </div>
+                ${activeRun ? `<div class="pcx-cmp-progress"><div class="pcx-cmp-progress__bar" style="width:${pct}%"></div></div>` : ''}`;
+        }).join('');
+    }
+
+    function cmpBindCancelRunButtons(root, campId) {
+        if (!root) return;
+        root.querySelectorAll('[data-cmp-cancel-run]').forEach(btn => {
+            btn.onclick = async () => {
+                const runId = Number(btn.dataset.cmpCancelRun);
+                if (!confirm('Остановить эту рассылку?')) return;
+                try {
+                    await loyaltyRequest('POST', `/api/v1/campaign-runs/${runId}/cancel`);
+                    showNotification('Рассылка остановлена', 'info');
+                    await cmpRefreshRunsInPlace([campId]);
+                } catch (err) {
+                    showNotification('Ошибка: ' + err.message, 'error');
+                }
+            };
+        });
+    }
+
+    async function cmpRefreshRunsInPlace(campIds) {
+        const panelEl = document.getElementById('cmp-panel');
+        if (!panelEl || cmpSubtab !== 'manage') {
+            cmpStopPolling();
+            return;
+        }
+        const visible = cmpList.slice(0, 12);
+        const ids = Array.isArray(campIds) && campIds.length > 0
+            ? campIds
+            : visible.filter(c => (c.runs || []).some(r => r.state === 'queued' || r.state === 'running')).map(c => c.id);
+        if (ids.length === 0) {
+            cmpStopPolling();
+            return;
+        }
+        await Promise.all(ids.map(async cid => {
+            try {
+                const r = await loyaltyRequest('GET', `/api/v1/campaigns/${cid}/runs`);
+                const runs = r.runs || [];
+                const camp = cmpList.find(x => x.id === cid);
+                if (camp) camp.runs = runs;
+                const box = panelEl.querySelector(`[data-cmp-runs="${cid}"]`);
+                if (box) {
+                    const html = cmpRenderRunsHtml(runs);
+                    box.innerHTML = html;
+                    box.style.display = html ? 'flex' : 'none';
+                    cmpBindCancelRunButtons(box, cid);
+                }
+            } catch (e) {}
+        }));
+
+        const hasActive = visible.some(c => (c.runs || []).some(r => r.state === 'queued' || r.state === 'running'));
+        if (!hasActive) cmpStopPolling();
+    }
+
+    function cmpStartRunsPolling() {
+        const visible = cmpList.slice(0, 12);
+        const hasActive = visible.some(c => (c.runs || []).some(r => r.state === 'queued' || r.state === 'running'));
+        if (!hasActive) {
+            cmpStopPolling();
+            return;
+        }
+        if (cmpPollTimer) return;
+        cmpPollTimer = setInterval(async () => {
+            if (cmpPollInFlight) return;
+            cmpPollInFlight = true;
+            try {
+                await cmpRefreshRunsInPlace();
+            } finally {
+                cmpPollInFlight = false;
+            }
+        }, 4000);
     }
 
     const CMP_TEST_KEYS = {
@@ -7212,7 +7303,9 @@
         const panel = document.getElementById('cmp-panel');
         if (!panel) return;
         cmpStopPolling();
-        panel.innerHTML = '<div class="pcx-vx-muted">Загрузка...</div>';
+        if (panel.children.length === 0) {
+            panel.innerHTML = '<div class="pcx-vx-muted">Загрузка...</div>';
+        }
         try {
             const statusParam = isCampAdmin ? 'all' : 'active';
             const data = await loyaltyRequest('GET', `/api/v1/campaigns?status=${statusParam}`);
@@ -7343,22 +7436,7 @@
         panel.innerHTML = visible.map(c => {
             const sel = cmpRunSelection(c.id);
             const filteredGroups = vkGroups.filter(g => !sel.vkFilter || g.name.toLowerCase().includes(sel.vkFilter.toLowerCase()));
-            const runsHtml = (c.runs || []).slice(0, 5).map(r => {
-                const pct = r.total_count > 0 ? Math.min(100, Math.round(((r.sent_count + r.skipped_count + r.error_count) / r.total_count) * 100)) : 0;
-                const chName = { vk: 'ВКонтакте', tg: 'Telegram', max: 'MAX' }[r.channel] || r.channel;
-                const modeName = r.mode === 'test' ? 'Тест' : 'Рассылка';
-                const activeRun = r.state === 'queued' || r.state === 'running';
-                return `
-                    <div class="pcx-cmp-run">
-                        <div>
-                            <b>${chName} (${modeName})</b> ${cmpRunStateBadge(r.state)}
-                            <span class="pcx-vx-muted" style="margin-left: 6px;">Отправлено: ${r.sent_count}${r.total_count ? ' из ' + r.total_count : ''}${r.skipped_count ? ', пропущено: ' + r.skipped_count : ''}${r.error_count ? ', ошибок: ' + r.error_count : ''}</span>
-                            ${r.last_error ? `<div class="pcx-vx-muted pcx-vx-danger">${escHtml(r.last_error)}</div>` : ''}
-                        </div>
-                        ${activeRun ? `<button class="pcx-btn pcx-btn--danger" data-cmp-cancel-run="${r.id}">Остановить</button>` : ''}
-                    </div>
-                    ${activeRun ? `<div class="pcx-cmp-progress"><div class="pcx-cmp-progress__bar" style="width:${pct}%"></div></div>` : ''}`;
-            }).join('');
+            const runsHtml = cmpRenderRunsHtml(c.runs || []);
 
             return `
                 <div class="pcx-vx-block" data-cmp-card="${c.id}">
@@ -7470,7 +7548,7 @@
                         <button class="pcx-btn pcx-btn--primary" data-cmp-run-all="${c.id}">Запустить по выбранным каналам</button>
                     </div>
 
-                    ${runsHtml ? `<div class="pcx-cmp-runs">${runsHtml}</div>` : ''}
+                    <div class="pcx-cmp-runs" data-cmp-runs="${c.id}"${runsHtml ? '' : ' style="display:none;"'}>${runsHtml}</div>
                 </div>`;
         }).join('');
 
@@ -7665,32 +7743,10 @@
                 await cmpLaunchRuns(cid, items);
             };
         });
-        panel.querySelectorAll('[data-cmp-cancel-run]').forEach(btn => {
-            btn.onclick = async () => {
-                const runId = Number(btn.dataset.cmpCancelRun);
-                if (!confirm('Остановить эту рассылку?')) return;
-                try {
-                    await loyaltyRequest('POST', `/api/v1/campaign-runs/${runId}/cancel`);
-                    showNotification('Рассылка остановлена', 'info');
-                    await renderCampaignsSubpanel(true, false);
-                } catch (err) {
-                    showNotification('Ошибка: ' + err.message, 'error');
-                }
-            };
+        visible.forEach(c => {
+            cmpBindCancelRunButtons(panel.querySelector(`[data-cmp-runs="${c.id}"]`), c.id);
         });
-
-        // Если есть активные запуски, включаем автообновление раз в 4 сек.
-        const hasActive = visible.some(c => (c.runs || []).some(r => r.state === 'queued' || r.state === 'running'));
-        if (hasActive) {
-            cmpPollTimer = setInterval(() => {
-                const panelEl = document.getElementById('cmp-panel');
-                if (!panelEl || cmpSubtab !== 'manage') {
-                    cmpStopPolling();
-                    return;
-                }
-                renderCampaignsSubpanel(true, false);
-            }, 4000);
-        }
+        cmpStartRunsPolling();
     }
 
     async function cmpLaunchRuns(campaignId, items) {
@@ -7762,7 +7818,8 @@
                 showNotification(`Ошибка (${it.channel.toUpperCase()}): ${err.message}`, 'error');
             }
         }
-        await renderCampaignsSubpanel(true, false);
+        await cmpRefreshRunsInPlace([campaignId]);
+        cmpStartRunsPolling();
     }
 
     async function renderCampaignsStatsPanel(panel, forceRefresh) {
