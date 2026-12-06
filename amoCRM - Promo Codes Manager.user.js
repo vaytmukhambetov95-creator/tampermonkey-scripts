@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         amoCRM - Promo Codes & Bonus Manager
 // @namespace    http://tampermonkey.net/
-// @version      3.12.3
+// @version      3.12.4
 // @description  Управление промокодами, бонусными баллами, подарочными сертификатами и подписками в amoCRM: проверка, списание, аналитика кэшбека, применения промокодов и замен по флористам
 // @author       Вы
 // @match        https://*.amocrm.ru/*
@@ -653,6 +653,20 @@
             .pcx-cmp-runs { display: flex; flex-direction: column; gap: 6px; }
             .pcx-cmp-run { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
                 padding: 8px 10px; background: var(--pcx-surface-2); border-radius: 10px; font-size: 12.5px; }
+            .pcx-cmp-group__cnt { margin-left: auto; font-size: 11.5px; color: var(--pcx-text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+            .pcx-cmp-tools { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+            #promo-codes-overlay button.pcx-cmp-link {
+                background: none !important; border: none !important; padding: 0 !important; height: auto !important;
+                border-radius: 4px !important; font-size: 12px !important; font-weight: 600 !important;
+                color: var(--pcx-accent) !important; cursor: pointer;
+            }
+            #promo-codes-overlay button.pcx-cmp-link:hover { text-decoration: underline; filter: none !important; }
+            .pcx-cmp-testbox { background: var(--pcx-surface-2); border: 1px solid var(--pcx-border); border-radius: 10px;
+                padding: 9px 10px; display: flex; flex-direction: column; gap: 6px; margin-top: auto; }
+            .pcx-cmp-testbox__lbl { font-size: 12px; font-weight: 600; color: var(--pcx-text-2); }
+            .pcx-cmp-testbox__row { display: flex; align-items: center; gap: 6px; }
+            .pcx-cmp-testbox__row input { flex: 1 1 0; min-width: 0; height: 34px; padding: 6px 10px !important; font-size: 13px !important; }
+            #promo-codes-overlay .pcx-cmp-chan button.pcx-btn--sm { height: 34px; padding: 0 11px !important; font-size: 13px !important; flex: 0 0 auto; }
 
             /* Редактор акции (фиксированные шапка/подвал и чёткие секции) */
             .pcx-cmp-modal { width: min(820px, 95vw); padding: 0; display: flex; flex-direction: column; overflow: hidden; }
@@ -6850,9 +6864,33 @@
         }
     }
 
+    const CMP_TEST_KEYS = {
+        vk: 'promo_cmp_test_vk',
+        tg: 'promo_cmp_test_tg',
+        max: 'promo_cmp_test_max'
+    };
+
+    function cmpGetTestTarget(ch) {
+        try {
+            const raw = localStorage.getItem(CMP_TEST_KEYS[ch]);
+            if (!raw) return null;
+            return ch === 'vk' ? JSON.parse(raw) : raw;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function cmpSetTestTarget(ch, val) {
+        try {
+            if (!val) localStorage.removeItem(CMP_TEST_KEYS[ch]);
+            else localStorage.setItem(CMP_TEST_KEYS[ch], ch === 'vk' ? JSON.stringify(val) : String(val));
+        } catch (e) {}
+    }
+
     function cmpRunSelection(campId) {
         if (!cmpRunStateByCamp.has(campId)) {
             cmpRunStateByCamp.set(campId, {
+                vkMode: 'all',
                 vkGroups: new Set(),
                 vkFilter: '',
                 tgSegment: 'all',
@@ -7179,8 +7217,8 @@
             const statusParam = isCampAdmin ? 'all' : 'active';
             const data = await loyaltyRequest('GET', `/api/v1/campaigns?status=${statusParam}`);
             cmpList = data.campaigns || [];
-            if (isCampAdmin && (cmpSubtab === 'manage') && (!cmpAudiences || forceRefresh)) {
-                cmpAudiences = await loyaltyRequest('GET', `/api/v1/campaigns/audiences${forceRefresh ? '?refresh=1' : ''}`).catch(() => null);
+            if (isCampAdmin && (cmpSubtab === 'manage') && (!cmpAudiences || cmpAudiences.vk_stats_updating || forceRefresh)) {
+                cmpAudiences = await loyaltyRequest('GET', `/api/v1/campaigns/audiences${forceRefresh ? '?refresh=1' : ''}`).catch(() => cmpAudiences);
             }
         } catch (err) {
             panel.innerHTML = vxNote('err', escHtml(err.message));
@@ -7274,8 +7312,33 @@
         }));
 
         const vkGroups = (cmpAudiences && cmpAudiences.vk_groups) || [];
+        const vkAllActive = cmpAudiences && cmpAudiences.vk_all_active != null ? cmpAudiences.vk_all_active : null;
+        const vkUpdating = !!(cmpAudiences && cmpAudiences.vk_stats_updating);
         const tgAud = (cmpAudiences && cmpAudiences.tg) || {};
         const maxAud = (cmpAudiences && cmpAudiences.max) || {};
+        const tgAdmins = Array.isArray(tgAud.admins) ? tgAud.admins : [];
+        const maxAdmins = Array.isArray(maxAud.admins) ? maxAud.admins : [];
+
+        const savedTg = cmpGetTestTarget('tg');
+        const activeTgTest = tgAdmins.some(a => String(a.chat_id) === String(savedTg)) ? String(savedTg) : (tgAdmins[0] ? String(tgAdmins[0].chat_id) : '');
+        const savedMax = cmpGetTestTarget('max');
+        const activeMaxTest = maxAdmins.some(a => String(a.chat_id) === String(savedMax)) ? String(savedMax) : (maxAdmins[0] ? String(maxAdmins[0].chat_id) : '');
+
+        const renderVkTestInner = (vkTest) => {
+            const hasSaved = !!(vkTest && vkTest.id);
+            return `
+                <div class="pcx-cmp-testbox__lbl">Получатель теста ВК (только вы)</div>
+                ${hasSaved ? `
+                    <div class="pcx-vx-row pcx-vx-between" data-cmp-vk-saved>
+                        <span style="font-size:12.5px;font-weight:600;color:var(--pcx-ok);">Тест -> ${escHtml(vkTest.name || ('id' + vkTest.id))}</span>
+                        <button type="button" class="pcx-cmp-link" data-cmp-vk-edit>Изменить</button>
+                    </div>` : ''}
+                <div class="pcx-cmp-testbox__row" data-cmp-vk-form style="display:${hasSaved ? 'none' : 'flex'};">
+                    <input type="text" data-cmp-vk-input placeholder="vk.com/id... или @ник" value="${escHtml(vkTest && vkTest.raw ? vkTest.raw : '')}">
+                    <button type="button" class="pcx-btn pcx-btn--secondary pcx-btn--sm" data-cmp-vk-save>ОК</button>
+                </div>`;
+        };
+        const initVkTest = cmpGetTestTarget('vk');
 
         panel.innerHTML = visible.map(c => {
             const sel = cmpRunSelection(c.id);
@@ -7325,18 +7388,36 @@
                         <div class="pcx-cmp-chan">
                             <div class="pcx-cmp-chan__head">
                                 <label class="pcx-vx-check"><input type="checkbox" data-cmp-ch="${c.id}:vk" ${sel.useVK ? 'checked' : ''}> ВКонтакте (Senler)</label>
-                                <span class="pcx-vx-muted">выбрано: ${sel.vkGroups.size}</span>
+                                <span class="pcx-vx-muted" data-cmp-vk-cnt="${c.id}">${sel.vkMode === 'all' ? (vkAllActive != null ? vkAllActive.toLocaleString('ru-RU') + ' чел.' : 'подсчёт...') : `выбрано: ${sel.vkGroups.size}`}</span>
                             </div>
-                            <input type="text" placeholder="Поиск группы..." value="${escHtml(sel.vkFilter)}" data-cmp-vk-filter="${c.id}">
-                            <div class="pcx-cmp-groups">
-                                ${filteredGroups.length ? filteredGroups.map(g => `
-                                    <label class="pcx-cmp-group">
-                                        <input type="checkbox" data-cmp-vk-grp="${c.id}:${g.subscription_id}" ${sel.vkGroups.has(g.subscription_id) ? 'checked' : ''}>
-                                        <span>${escHtml(g.name)}</span>
-                                    </label>`).join('') : '<div class="pcx-vx-muted">Группы не найдены</div>'}
+                            <div class="pcx-vx-field">
+                                <label>Кому отправлять</label>
+                                <select data-cmp-vk-mode="${c.id}">
+                                    <option value="all" ${sel.vkMode === 'all' ? 'selected' : ''}>Все активные подписчики${vkAllActive != null ? ' (' + vkAllActive.toLocaleString('ru-RU') + ')' : ''}</option>
+                                    <option value="groups" ${sel.vkMode === 'groups' ? 'selected' : ''}>Выбранные группы Senler (${vkGroups.length})</option>
+                                </select>
                             </div>
+                            <div data-cmp-vk-allbox="${c.id}" style="display:${sel.vkMode === 'all' ? 'block' : 'none'};">
+                                <div class="pcx-vx-muted">${vkAllActive != null ? `Всего активных подписчиков: <b>${vkAllActive.toLocaleString('ru-RU')}</b>` : 'Идёт фоновый подсчёт подписчиков Senler...'}${vkUpdating ? ' (обновляется)' : ''}</div>
+                            </div>
+                            <div data-cmp-vk-grpbox="${c.id}" style="display:${sel.vkMode === 'groups' ? 'flex' : 'none'}; flex-direction:column; gap:6px;">
+                                <input type="text" placeholder="Поиск группы..." value="${escHtml(sel.vkFilter)}" data-cmp-vk-filter="${c.id}">
+                                <div class="pcx-cmp-tools">
+                                    <button type="button" class="pcx-cmp-link" data-cmp-vk-all="${c.id}">Выбрать все</button>
+                                    <button type="button" class="pcx-cmp-link" data-cmp-vk-none="${c.id}">Снять все</button>
+                                </div>
+                                <div class="pcx-cmp-groups">
+                                    ${filteredGroups.length ? filteredGroups.map(g => `
+                                        <label class="pcx-cmp-group">
+                                            <input type="checkbox" data-cmp-vk-grp="${c.id}:${g.subscription_id}" ${sel.vkGroups.has(g.subscription_id) ? 'checked' : ''}>
+                                            <span>${escHtml(g.name)}</span>
+                                            ${g.subscribers_count > 0 ? `<span class="pcx-cmp-group__cnt">${g.subscribers_count.toLocaleString('ru-RU')}</span>` : ''}
+                                        </label>`).join('') : '<div class="pcx-vx-muted">Группы не найдены</div>'}
+                                </div>
+                            </div>
+                            <div class="pcx-cmp-testbox" data-cmp-vk-testbox>${renderVkTestInner(initVkTest)}</div>
                             <div class="pcx-vx-row">
-                                <button class="pcx-btn pcx-btn--secondary" data-cmp-run="${c.id}:vk:test">Тест себе</button>
+                                <button class="pcx-btn pcx-btn--secondary" data-cmp-run="${c.id}:vk:test">Отправить тест</button>
                                 <button class="pcx-btn pcx-btn--primary" data-cmp-run="${c.id}:vk:live">Запустить ВК</button>
                             </div>
                         </div>
@@ -7354,8 +7435,14 @@
                                 </select>
                             </div>
                             <div class="pcx-vx-muted">${tgAud.marketable != null ? `Доступно чатов: ${tgAud.marketable}` : 'Размеры сегментов обновятся автоматически'}</div>
-                            <div class="pcx-vx-row" style="margin-top: auto;">
-                                <button class="pcx-btn pcx-btn--secondary" data-cmp-run="${c.id}:tg:test">Тест себе</button>
+                            <div class="pcx-cmp-testbox">
+                                <div class="pcx-cmp-testbox__lbl">Тест (только админы)</div>
+                                <select data-cmp-tg-test="${c.id}">
+                                    ${tgAdmins.length ? tgAdmins.map(a => `<option value="${escHtml(a.chat_id)}" ${String(a.chat_id) === activeTgTest ? 'selected' : ''}>${escHtml(a.label)}</option>`).join('') : '<option value="">Нет доступных админов</option>'}
+                                </select>
+                            </div>
+                            <div class="pcx-vx-row">
+                                <button class="pcx-btn pcx-btn--secondary" data-cmp-run="${c.id}:tg:test">Отправить тест</button>
                                 <button class="pcx-btn pcx-btn--primary" data-cmp-run="${c.id}:tg:live">Запустить ТГ</button>
                             </div>
                         </div>
@@ -7365,8 +7452,14 @@
                                 <label class="pcx-vx-check"><input type="checkbox" data-cmp-ch="${c.id}:max" ${sel.useMAX ? 'checked' : ''}> MAX Messenger</label>
                             </div>
                             <div class="pcx-vx-muted">${maxAud.active_chats != null ? `Активных чатов: <b>${maxAud.active_chats}</b>` : 'База чатов MAX'}</div>
-                            <div class="pcx-vx-row" style="margin-top: auto;">
-                                <button class="pcx-btn pcx-btn--secondary" data-cmp-run="${c.id}:max:test">Тест себе</button>
+                            <div class="pcx-cmp-testbox">
+                                <div class="pcx-cmp-testbox__lbl">Тест (только админы)</div>
+                                <select data-cmp-max-test="${c.id}">
+                                    ${maxAdmins.length ? maxAdmins.map(a => `<option value="${escHtml(a.chat_id)}" ${String(a.chat_id) === activeMaxTest ? 'selected' : ''}>${escHtml(a.label)}</option>`).join('') : '<option value="">Нет доступных админов</option>'}
+                                </select>
+                            </div>
+                            <div class="pcx-vx-row">
+                                <button class="pcx-btn pcx-btn--secondary" data-cmp-run="${c.id}:max:test">Отправить тест</button>
                                 <button class="pcx-btn pcx-btn--primary" data-cmp-run="${c.id}:max:live">Запустить MAX</button>
                             </div>
                         </div>
@@ -7412,12 +7505,33 @@
                 if (ch === 'max') sel.useMAX = cb.checked;
             };
         });
+        const updateVkCountLabel = (cid) => {
+            const sel = cmpRunSelection(cid);
+            const cntEl = panel.querySelector(`[data-cmp-vk-cnt="${cid}"]`);
+            if (!cntEl) return;
+            cntEl.textContent = sel.vkMode === 'all'
+                ? (vkAllActive != null ? vkAllActive.toLocaleString('ru-RU') + ' чел.' : 'подсчёт...')
+                : `выбрано: ${sel.vkGroups.size}`;
+        };
+        panel.querySelectorAll('[data-cmp-vk-mode]').forEach(selEl => {
+            selEl.onchange = () => {
+                const cid = Number(selEl.dataset.cmpVkMode);
+                const sel = cmpRunSelection(cid);
+                sel.vkMode = selEl.value;
+                const allBox = panel.querySelector(`[data-cmp-vk-allbox="${cid}"]`);
+                const grpBox = panel.querySelector(`[data-cmp-vk-grpbox="${cid}"]`);
+                if (allBox) allBox.style.display = sel.vkMode === 'all' ? 'block' : 'none';
+                if (grpBox) grpBox.style.display = sel.vkMode === 'groups' ? 'flex' : 'none';
+                updateVkCountLabel(cid);
+            };
+            pcxEnhanceSelect(selEl);
+        });
         panel.querySelectorAll('[data-cmp-vk-filter]').forEach(inp => {
             inp.oninput = () => {
                 const cid = Number(inp.dataset.cmpVkFilter);
                 const sel = cmpRunSelection(cid);
                 sel.vkFilter = inp.value;
-                const box = inp.nextElementSibling;
+                const box = panel.querySelector(`[data-cmp-vk-grpbox="${cid}"] .pcx-cmp-groups`);
                 if (!box) return;
                 const q = sel.vkFilter.toLowerCase();
                 box.querySelectorAll('.pcx-cmp-group').forEach(row => {
@@ -7426,20 +7540,107 @@
                 });
             };
         });
+        panel.querySelectorAll('[data-cmp-vk-all]').forEach(btn => {
+            btn.onclick = () => {
+                const cid = Number(btn.dataset.cmpVkAll);
+                const sel = cmpRunSelection(cid);
+                panel.querySelectorAll(`[data-cmp-vk-grp^="${cid}:"]`).forEach(cb => {
+                    cb.checked = true;
+                    sel.vkGroups.add(Number(cb.dataset.cmpVkGrp.split(':')[1]));
+                });
+                updateVkCountLabel(cid);
+            };
+        });
+        panel.querySelectorAll('[data-cmp-vk-none]').forEach(btn => {
+            btn.onclick = () => {
+                const cid = Number(btn.dataset.cmpVkNone);
+                const sel = cmpRunSelection(cid);
+                sel.vkGroups.clear();
+                panel.querySelectorAll(`[data-cmp-vk-grp^="${cid}:"]`).forEach(cb => { cb.checked = false; });
+                updateVkCountLabel(cid);
+            };
+        });
         panel.querySelectorAll('[data-cmp-vk-grp]').forEach(cb => {
             cb.onchange = () => {
                 const [cid, gid] = cb.dataset.cmpVkGrp.split(':').map(Number);
                 const sel = cmpRunSelection(cid);
                 if (cb.checked) sel.vkGroups.add(gid);
                 else sel.vkGroups.delete(gid);
-                const card = panel.querySelector(`[data-cmp-card="${cid}"]`);
-                const cntEl = card && card.querySelector('.pcx-cmp-chan__head .pcx-vx-muted');
-                if (cntEl) cntEl.textContent = `выбрано: ${sel.vkGroups.size}`;
+                updateVkCountLabel(cid);
             };
         });
+
+        const bindVkTestBoxes = () => {
+            panel.querySelectorAll('[data-cmp-vk-testbox]').forEach(box => {
+                const editBtn = box.querySelector('[data-cmp-vk-edit]');
+                const form = box.querySelector('[data-cmp-vk-form]');
+                const savedRow = box.querySelector('[data-cmp-vk-saved]');
+                const inp = box.querySelector('[data-cmp-vk-input]');
+                const saveBtn = box.querySelector('[data-cmp-vk-save]');
+                if (editBtn && form) {
+                    editBtn.onclick = () => {
+                        if (savedRow) savedRow.style.display = 'none';
+                        form.style.display = 'flex';
+                        if (inp) inp.focus();
+                    };
+                }
+                if (saveBtn && inp) {
+                    const submitVk = async () => {
+                        const q = inp.value.trim();
+                        if (!q) {
+                            showNotification('Вставьте ссылку на страницу ВК или ID', 'warning');
+                            return;
+                        }
+                        saveBtn.disabled = true;
+                        try {
+                            const res = await loyaltyRequest('GET', '/api/v1/campaigns/vk-resolve?q=' + encodeURIComponent(q));
+                            const saved = { id: res.vk_user_id, name: res.name, raw: q };
+                            cmpSetTestTarget('vk', saved);
+                            panel.querySelectorAll('[data-cmp-vk-testbox]').forEach(b => {
+                                b.innerHTML = renderVkTestInner(saved);
+                            });
+                            bindVkTestBoxes();
+                            showNotification(`Получатель теста ВК: ${res.name}`, 'success');
+                        } catch (err) {
+                            showNotification(err.message, 'error');
+                        } finally {
+                            if (saveBtn.isConnected) saveBtn.disabled = false;
+                        }
+                    };
+                    saveBtn.onclick = submitVk;
+                    inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); submitVk(); } };
+                }
+            });
+        };
+        bindVkTestBoxes();
+
         panel.querySelectorAll('[data-cmp-tg-seg]').forEach(selEl => {
             selEl.onchange = () => {
                 cmpRunSelection(Number(selEl.dataset.cmpTgSeg)).tgSegment = selEl.value;
+            };
+            pcxEnhanceSelect(selEl);
+        });
+        panel.querySelectorAll('[data-cmp-tg-test]').forEach(selEl => {
+            selEl.onchange = () => {
+                cmpSetTestTarget('tg', selEl.value);
+                panel.querySelectorAll('[data-cmp-tg-test]').forEach(other => {
+                    if (other !== selEl && other.value !== selEl.value) {
+                        other.value = selEl.value;
+                        other.dispatchEvent(new Event('change'));
+                    }
+                });
+            };
+            pcxEnhanceSelect(selEl);
+        });
+        panel.querySelectorAll('[data-cmp-max-test]').forEach(selEl => {
+            selEl.onchange = () => {
+                cmpSetTestTarget('max', selEl.value);
+                panel.querySelectorAll('[data-cmp-max-test]').forEach(other => {
+                    if (other !== selEl && other.value !== selEl.value) {
+                        other.value = selEl.value;
+                        other.dispatchEvent(new Event('change'));
+                    }
+                });
             };
             pcxEnhanceSelect(selEl);
         });
@@ -7494,26 +7695,69 @@
 
     async function cmpLaunchRuns(campaignId, items) {
         const sel = cmpRunSelection(campaignId);
+        const vkAllActive = cmpAudiences && cmpAudiences.vk_all_active != null ? cmpAudiences.vk_all_active : null;
         const liveItems = items.filter(x => x.mode === 'live');
-        if (liveItems.some(x => x.channel === 'vk') && sel.vkGroups.size === 0) {
-            showNotification('Выберите хотя бы одну группу Senler для рассылки ВКонтакте', 'warning');
+        if (liveItems.some(x => x.channel === 'vk') && sel.vkMode !== 'all' && sel.vkGroups.size === 0) {
+            showNotification('Выберите «Все активные подписчики» или хотя бы одну группу Senler для рассылки ВКонтакте', 'warning');
             return;
         }
+        const testTargets = {};
+        for (const it of items) {
+            if (it.mode !== 'test') continue;
+            if (it.channel === 'vk') {
+                const vkTest = cmpGetTestTarget('vk');
+                if (!vkTest || !vkTest.id) {
+                    showNotification('Укажите ссылку на ваш ВК в блоке ВКонтакте и нажмите ОК', 'warning');
+                    return;
+                }
+                testTargets.vk = vkTest.id;
+            } else if (it.channel === 'tg') {
+                const selEl = document.querySelector(`[data-cmp-tg-test="${campaignId}"]`);
+                const val = (selEl && selEl.value) || cmpGetTestTarget('tg') || '';
+                if (!val) {
+                    showNotification('Выберите администратора Telegram для теста', 'warning');
+                    return;
+                }
+                cmpSetTestTarget('tg', val);
+                testTargets.tg = val;
+            } else if (it.channel === 'max') {
+                const selEl = document.querySelector(`[data-cmp-max-test="${campaignId}"]`);
+                const val = (selEl && selEl.value) || cmpGetTestTarget('max') || '';
+                if (!val) {
+                    showNotification('Выберите администратора MAX для теста', 'warning');
+                    return;
+                }
+                cmpSetTestTarget('max', val);
+                testTargets.max = val;
+            }
+        }
         if (liveItems.length > 0) {
-            const labels = liveItems.map(x => ({ vk: `ВК (${sel.vkGroups.size} гр.)`, tg: `Telegram (${sel.tgSegment})`, max: 'MAX' }[x.channel]));
+            const labels = liveItems.map(x => ({
+                vk: sel.vkMode === 'all' ? `ВК (все активные${vkAllActive != null ? ': ' + vkAllActive : ''})` : `ВК (${sel.vkGroups.size} гр.)`,
+                tg: `Telegram (${sel.tgSegment})`,
+                max: 'MAX'
+            }[x.channel]));
             if (!confirm(`Запустить живую рассылку по каналам: ${labels.join(', ')}?`)) return;
         }
         for (const it of items) {
             const target = {};
-            if (it.channel === 'vk' && it.mode === 'live') target.vk_group_ids = Array.from(sel.vkGroups);
-            if (it.channel === 'tg' && it.mode === 'live') target.tg_segment = sel.tgSegment;
+            if (it.mode === 'test') {
+                if (it.channel === 'vk') target.test_vk_user_id = testTargets.vk;
+                else target.test_chat_id = testTargets[it.channel];
+            } else {
+                if (it.channel === 'vk') {
+                    if (sel.vkMode === 'all') target.vk_all_active = true;
+                    else target.vk_group_ids = Array.from(sel.vkGroups);
+                }
+                if (it.channel === 'tg') target.tg_segment = sel.tgSegment;
+            }
             try {
                 await loyaltyRequest('POST', `/api/v1/campaigns/${campaignId}/runs`, {
                     channel: it.channel,
                     mode: it.mode,
                     target
                 });
-                showNotification(it.mode === 'test' ? `Тест ${it.channel.toUpperCase()} запущен` : `Рассылка ${it.channel.toUpperCase()} запущена`, 'success');
+                showNotification(it.mode === 'test' ? `Тест ${it.channel.toUpperCase()} отправлен` : `Рассылка ${it.channel.toUpperCase()} запущена`, 'success');
             } catch (err) {
                 showNotification(`Ошибка (${it.channel.toUpperCase()}): ${err.message}`, 'error');
             }
