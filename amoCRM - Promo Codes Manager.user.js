@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         amoCRM - Promo Codes & Bonus Manager
 // @namespace    http://tampermonkey.net/
-// @version      3.12.5
+// @version      3.12.6
 // @description  Управление промокодами, бонусными баллами, подарочными сертификатами и подписками в amoCRM: проверка, списание, аналитика кэшбека, применения промокодов и замен по флористам
 // @author       Вы
 // @match        https://*.amocrm.ru/*
@@ -693,6 +693,27 @@
             @media (max-width: 680px) {
                 .pcx-cmp-grid-3 { grid-template-columns: 1fr; }
             }
+            .pcx-check-layout { max-width: 600px; margin: 0 auto; }
+            .pcx-check-layout.has-quick { max-width: none; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 20px; align-items: start; }
+            .pcx-cmp-quick { background: var(--pcx-surface-2); border: 1px solid var(--pcx-border); border-radius: 14px;
+                padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+            .pcx-cmp-quick__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+            .pcx-cmp-quick__title { font-size: 14.5px; font-weight: 700; color: var(--pcx-text); margin: 0; }
+            .pcx-cmp-quick__list { display: flex; flex-direction: column; gap: 8px; max-height: 460px; overflow-y: auto; }
+            .pcx-cmp-quick__card { background: var(--pcx-surface); border: 1px solid var(--pcx-border); border-radius: 12px;
+                padding: 11px 12px; display: flex; flex-direction: column; gap: 8px; }
+            .pcx-cmp-quick__top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+            .pcx-cmp-quick__name { font-size: 13.5px; font-weight: 700; color: var(--pcx-text); line-height: 1.3; }
+            .pcx-cmp-quick__meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; }
+            .pcx-cmp-quick__text { font-size: 12.5px; line-height: 1.4; color: var(--pcx-text-2); white-space: pre-wrap;
+                display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+            .pcx-cmp-quick .pcx-cmp-thumbs { margin-top: 0; gap: 6px; }
+            .pcx-cmp-quick .pcx-cmp-thumb { width: 48px; height: 48px; border-radius: 8px; }
+            #promo-codes-overlay .pcx-cmp-quick button.pcx-btn--sm { height: 32px; padding: 0 11px !important; font-size: 12.5px !important; flex: 0 0 auto; white-space: nowrap; }
+            @media (max-width: 820px) {
+                .pcx-check-layout.has-quick { grid-template-columns: 1fr; }
+                .pcx-check-layout.has-quick #pcx-check-campaigns { order: -1; }
+            }
 
             /* Кастомные выпадающие списки, календарь и выбор промокода */
             .pcx-sel { position: relative; width: 100%; }
@@ -970,55 +991,58 @@
 
     function renderCheckTab(container) {
         container.innerHTML = `
-            <div style="max-width: 600px; margin: 0 auto;">
-                <div style="margin-bottom: 20px;">
-                    <label style="display: block; margin-bottom: 8px; font-weight: 600; color: #16161A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Промокод:</label>
-                    <input type="text" id="promo-code-input" placeholder="Введите промокод" 
-                        style="width: 100%; padding: 12px; border: 1px solid #E7E7EC; border-radius: 10px; font-size: 14px; box-sizing: border-box; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">
-                </div>
-                
-                <div style="margin-bottom: 20px;">
-                    <label style="display: block; margin-bottom: 8px; font-weight: 600; color: #16161A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Телефон клиента:</label>
-                    <input type="text" id="client-phone-input" placeholder="+7 (999) 123-45-67" 
-                        style="width: 100%; padding: 12px; border: 1px solid #E7E7EC; border-radius: 10px; font-size: 14px; box-sizing: border-box; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">
-                    <div id="phone-hint" style="font-size: 12px; color: #9C9CA8; margin-top: 5px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Телефон подтягивается автоматически из карточки контакта</div>
-                </div>
-                
-                <div style="margin-bottom: 20px;">
-                    <label style="display: block; margin-bottom: 8px; font-weight: 600; color: #16161A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Сумма заказа (опционально):</label>
-                    <input type="number" id="order-amount-input" placeholder="5000" value="${currentLeadBudget}"
-                        style="width: 100%; padding: 12px; border: 1px solid #E7E7EC; border-radius: 10px; font-size: 14px; box-sizing: border-box; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">
-                    <div style="font-size: 12px; color: #9C9CA8; margin-top: 5px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Бюджет автоматически подставлен из сделки</div>
-                </div>
+            <div class="pcx-check-layout" id="pcx-check-layout">
+                <div class="pcx-check-form">
+                    <div style="margin-bottom: 20px;">
+                        <label style="display: block; margin-bottom: 8px; font-weight: 600; color: #16161A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Промокод:</label>
+                        <input type="text" id="promo-code-input" placeholder="Введите промокод" 
+                            style="width: 100%; padding: 12px; border: 1px solid #E7E7EC; border-radius: 10px; font-size: 14px; box-sizing: border-box; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">
+                    </div>
+                    
+                    <div style="margin-bottom: 20px;">
+                        <label style="display: block; margin-bottom: 8px; font-weight: 600; color: #16161A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Телефон клиента:</label>
+                        <input type="text" id="client-phone-input" placeholder="+7 (999) 123-45-67" 
+                            style="width: 100%; padding: 12px; border: 1px solid #E7E7EC; border-radius: 10px; font-size: 14px; box-sizing: border-box; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">
+                        <div id="phone-hint" style="font-size: 12px; color: #9C9CA8; margin-top: 5px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Телефон подтягивается автоматически из карточки контакта</div>
+                    </div>
+                    
+                    <div style="margin-bottom: 20px;">
+                        <label style="display: block; margin-bottom: 8px; font-weight: 600; color: #16161A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Сумма заказа (опционально):</label>
+                        <input type="number" id="order-amount-input" placeholder="5000" value="${currentLeadBudget}"
+                            style="width: 100%; padding: 12px; border: 1px solid #E7E7EC; border-radius: 10px; font-size: 14px; box-sizing: border-box; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">
+                        <div style="font-size: 12px; color: #9C9CA8; margin-top: 5px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Бюджет автоматически подставлен из сделки</div>
+                    </div>
 
-                <div id="employee-referral-block" style="display: none; margin-bottom: 20px; background: #F7F7F9; padding: 15px; border-radius: 10px; border: 1px solid #E7E7EC;">
-                    <label style="display: block; margin-bottom: 8px; font-weight: 600; color: #E6407A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">От кого пришёл клиент:</label>
-                    <select id="employee-referral-select" style="width: 100%; padding: 12px; border: 1px solid #E7E7EC; border-radius: 10px; font-size: 14px; box-sizing: border-box; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif; background: white;">
-                        <option value="">-- Выберите сотрудника --</option>
-                    </select>
-                    <div style="font-size: 12px; color: #E6407A; margin-top: 5px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Укажите сотрудника, чей друг использует промокод</div>
-                </div>
+                    <div id="employee-referral-block" style="display: none; margin-bottom: 20px; background: #F7F7F9; padding: 15px; border-radius: 10px; border: 1px solid #E7E7EC;">
+                        <label style="display: block; margin-bottom: 8px; font-weight: 600; color: #E6407A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">От кого пришёл клиент:</label>
+                        <select id="employee-referral-select" style="width: 100%; padding: 12px; border: 1px solid #E7E7EC; border-radius: 10px; font-size: 14px; box-sizing: border-box; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif; background: white;">
+                            <option value="">-- Выберите сотрудника --</option>
+                        </select>
+                        <div style="font-size: 12px; color: #E6407A; margin-top: 5px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Укажите сотрудника, чей друг использует промокод</div>
+                    </div>
 
-                <button id="check-promo-btn" style="
-                    width: 100%;
-                    padding: 15px;
-                    background: #E6407A;
-                    color: white;
-                    border: none;
-                    border-radius: 10px;
-                    cursor: pointer;
-                    font-size: 16px;
-                    font-weight: 600;
-                    font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
-                    margin-bottom: 20px;
-                    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-                ">Проверить промокод</button>
-                
-                <div id="promo-result" style="
-                    padding: 20px;
-                    border-radius: 10px;
-                    display: none;
-                "></div>
+                    <button id="check-promo-btn" style="
+                        width: 100%;
+                        padding: 15px;
+                        background: #E6407A;
+                        color: white;
+                        border: none;
+                        border-radius: 10px;
+                        cursor: pointer;
+                        font-size: 16px;
+                        font-weight: 600;
+                        font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
+                        margin-bottom: 20px;
+                        transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+                    ">Проверить промокод</button>
+                    
+                    <div id="promo-result" style="
+                        padding: 20px;
+                        border-radius: 10px;
+                        display: none;
+                    "></div>
+                </div>
+                <div class="pcx-vx pcx-cmp-quick" id="pcx-check-campaigns" style="display: none;"></div>
             </div>
         `;
 
@@ -1061,6 +1085,8 @@
 
         // Автозаполнение телефона из карточки контакта
         autoFillClientPhone();
+        // Быстрая отправка активных акций прямо со стартовой вкладки
+        loadQuickCampaignsForCheckTab();
     }
 
     function getContactPhoneFromPage() {
@@ -6857,6 +6883,8 @@
     let cmpSelectedStatsId = 0;
     let cmpStatsCache = new Map();
     let cmpRunStateByCamp = new Map();
+    let cmpQuickCache = null;
+    let cmpQuickCacheTs = 0;
 
     function cmpStopPolling() {
         if (cmpPollTimer) {
@@ -7310,6 +7338,7 @@
             const statusParam = isCampAdmin ? 'all' : 'active';
             const data = await loyaltyRequest('GET', `/api/v1/campaigns?status=${statusParam}`);
             cmpList = data.campaigns || [];
+            if (forceRefresh) cmpQuickCache = null;
             if (isCampAdmin && (cmpSubtab === 'manage') && (!cmpAudiences || cmpAudiences.vk_stats_updating || forceRefresh)) {
                 cmpAudiences = await loyaltyRequest('GET', `/api/v1/campaigns/audiences${forceRefresh ? '?refresh=1' : ''}`).catch(() => cmpAudiences);
             }
@@ -7376,6 +7405,75 @@
         panel.querySelectorAll('[data-cmp-send]').forEach(btn => {
             btn.onclick = async () => {
                 const c = active.find(x => x.id === Number(btn.dataset.cmpSend));
+                if (!c) return;
+                btn.disabled = true;
+                try {
+                    await cmpSendToChat(c);
+                } finally {
+                    if (btn.isConnected) btn.disabled = false;
+                }
+            };
+        });
+    }
+
+    async function loadQuickCampaignsForCheckTab() {
+        const layout = document.getElementById('pcx-check-layout');
+        const box = document.getElementById('pcx-check-campaigns');
+        if (!layout || !box) return;
+        let list = null;
+        if (cmpQuickCache && (Date.now() - cmpQuickCacheTs) < 60000) {
+            list = cmpQuickCache;
+        } else {
+            try {
+                const { token } = await getLoyaltySettings();
+                if (!token) return;
+                const data = await loyaltyRequest('GET', '/api/v1/campaigns?status=active');
+                list = data.campaigns || [];
+                cmpQuickCache = list;
+                cmpQuickCacheTs = Date.now();
+            } catch (e) {
+                return;
+            }
+        }
+        if (!layout.isConnected || !box.isConnected) return;
+        const today = new Date().toISOString().slice(0, 10);
+        const active = (list || []).filter(c => c.status === 'active' && (!c.valid_until || c.valid_until >= today));
+        if (active.length === 0) {
+            layout.classList.remove('has-quick');
+            box.style.display = 'none';
+            box.innerHTML = '';
+            return;
+        }
+        layout.classList.add('has-quick');
+        box.style.display = '';
+        box.innerHTML = `
+            <div class="pcx-cmp-quick__head">
+                <h3 class="pcx-cmp-quick__title">Активные акции (${active.length})</h3>
+                <button type="button" class="pcx-cmp-link" data-cmp-quick-all>Все акции</button>
+            </div>
+            <div class="pcx-cmp-quick__list">
+                ${active.map(c => `
+                    <div class="pcx-cmp-quick__card">
+                        <div class="pcx-cmp-quick__top">
+                            <div style="min-width: 0;">
+                                <div class="pcx-cmp-quick__name">${escHtml(c.title)}</div>
+                                <div class="pcx-cmp-quick__meta">
+                                    ${c.promo_code ? `<span class="pcx-vx-badge pcx-vx-badge--active">Промокод: ${escHtml(c.promo_code)}</span>` : '<span class="pcx-vx-muted">Без промокода</span>'}
+                                    ${c.valid_until ? `<span class="pcx-vx-muted">до ${escHtml(vxPlanDate(c.valid_until))}</span>` : ''}
+                                </div>
+                            </div>
+                            <button type="button" class="pcx-btn pcx-btn--primary pcx-btn--sm" data-cmp-quick-send="${c.id}">Отправить в чат${c.promo_code ? ' и код' : ''}</button>
+                        </div>
+                        ${c.reply_text ? `<div class="pcx-cmp-quick__text">${escHtml(c.reply_text)}</div>` : ''}
+                        ${(c.reply_media && c.reply_media.length) ? `<div class="pcx-cmp-thumbs">${c.reply_media.map(m => `<div class="pcx-cmp-thumb"><img data-cmp-media="${m.id}" alt=""></div>`).join('')}</div>` : ''}
+                    </div>`).join('')}
+            </div>`;
+        cmpHydrateImages(box);
+        const allBtn = box.querySelector('[data-cmp-quick-all]');
+        if (allBtn) allBtn.onclick = () => switchTab('campaigns');
+        box.querySelectorAll('[data-cmp-quick-send]').forEach(btn => {
+            btn.onclick = async () => {
+                const c = active.find(x => x.id === Number(btn.dataset.cmpQuickSend));
                 if (!c) return;
                 btn.disabled = true;
                 try {
@@ -7567,6 +7665,7 @@
                 if (!confirm('Убрать акцию в архив?')) return;
                 try {
                     await loyaltyRequest('DELETE', `/api/v1/campaigns/${cid}`);
+                    cmpQuickCache = null;
                     showNotification('Акция перенесена в архив', 'success');
                     await renderCampaignsSubpanel(true, false);
                 } catch (err) {
@@ -8559,6 +8658,7 @@
                 if (promoMode === 'new') {
                     await syncWithAmoCRM(true, true);
                 }
+                cmpQuickCache = null;
                 if (res.warning) showNotification(res.warning, 'warning');
                 else showNotification('Акция сохранена', 'success');
                 close();
