@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         amoCRM - Promo Codes & Bonus Manager
 // @namespace    http://tampermonkey.net/
-// @version      3.13.0
+// @version      3.13.1
 // @description  Управление промокодами, бонусными баллами, подарочными сертификатами и подписками в amoCRM: проверка, списание, аналитика кэшбека, применения промокодов и замен по флористам
 // @author       Вы
 // @match        https://*.amocrm.ru/*
@@ -688,6 +688,10 @@
             .pcx-cmp-counter { font-size: 12px; font-weight: 600; color: var(--pcx-text-3); }
             .pcx-cmp-counter.is-warn { color: var(--pcx-warn); }
             .pcx-cmp-counter.is-over { color: var(--pcx-danger); }
+            .pcx-cmp-vars { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+            .pcx-cmp-vars__lbl { font-size: 11px; color: var(--pcx-text-3); }
+            .pcx-cmp-var-chip { padding: 2px 8px; border-radius: 999px; border: 1px solid #E2E2E8; background: #FFF; color: var(--pcx-text); font-size: 11px; font-weight: 600; cursor: pointer; font-family: inherit; transition: border-color .12s, color .12s, background .12s; }
+            .pcx-cmp-var-chip:hover { border-color: #E6407A; color: #E6407A; background: #FFF5F8; }
             @media (max-width: 680px) {
                 .pcx-cmp-grid-3 { grid-template-columns: 1fr; }
             }
@@ -7131,9 +7135,74 @@
         return true;
     }
 
+    const CMP_VAR_PLACEHOLDERS = new Set([
+        'без имени', 'клиент', 'клиент telegram', 'не указан', 'deleted', 'user', 'пользователь', 'unknown'
+    ]);
+
+    function cmpCleanFirstName(raw) {
+        const s = String(raw || '').trim();
+        if (!s) return '';
+        if (CMP_VAR_PLACEHOLDERS.has(s.toLowerCase())) return '';
+        const first = (s.split(/\s+/)[0] || '').trim();
+        if (!first || first.startsWith('@') || first.startsWith('+')) return '';
+        if (/^id\d+$/i.test(first) || !/\p{L}/u.test(first)) return '';
+        if (CMP_VAR_PLACEHOLDERS.has(first.toLowerCase())) return '';
+        return first;
+    }
+
+    function cmpRenderVariables(text, firstName = '', promoCode = '') {
+        const src = String(text || '');
+        const hasPromo = /\{(?:промокод|promo)\}/i.test(src);
+        const hasName = /(\{(?:имя|name)(?:\|([^}]*))?\}|%username%)/i.test(src);
+        if (!hasPromo && !hasName) return src;
+
+        let out = hasPromo ? src.replace(/\{(?:промокод|promo)\}/gi, String(promoCode || '').trim()) : src;
+        if (!/(\{(?:имя|name)(?:\|([^}]*))?\}|%username%)/i.test(out)) return out;
+
+        const cleanName = cmpCleanFirstName(firstName);
+        let hasSentinel = false;
+        out = out.replace(/(\{(?:имя|name)(?:\|([^}]*))?\}|%username%)/gi, (_, __, fallbackRaw) => {
+            if (cleanName) return cleanName;
+            const fb = String(fallbackRaw || '').trim();
+            if (fb) return fb;
+            hasSentinel = true;
+            return '\x00';
+        });
+        if (!hasSentinel) return out;
+
+        out = out.replace(/,[\t ]*\x00[\t ]*,/g, ',');
+        out = out.replace(/,[\t ]*\x00/g, '');
+        out = out.replace(/(^|\n|[.!?][\t ]+)\x00[\t ]*,[\t ]*(\p{L})/gu, (_, p1, ch) => p1 + ch.toLocaleUpperCase('ru-RU'));
+        out = out.replace(/\x00[\t ]*,[\t ]*/g, '');
+        out = out.replace(/[\t ]+\x00[\t ]+/g, ' ');
+        out = out.replace(/(^|\n|[.!?][\t ]+)\x00[\t ]+(\p{L})/gu, (_, p1, ch) => p1 + ch.toLocaleUpperCase('ru-RU'));
+        out = out.replace(/\x00[\t ]+/g, '');
+        out = out.replace(/[\t ]+\x00/g, '');
+        return out.replaceAll('\x00', '');
+    }
+
+    function cmpGetContactFirstName() {
+        const domFn = document.querySelector('input[name="contact[FN]"]')?.value;
+        return cmpCleanFirstName(domFn || currentContactName || '');
+    }
+
+    function cmpInsertAtCursor(el, token) {
+        if (!el) return;
+        const start = typeof el.selectionStart === 'number' ? el.selectionStart : el.value.length;
+        const end = typeof el.selectionEnd === 'number' ? el.selectionEnd : el.value.length;
+        el.value = el.value.slice(0, start) + token + el.value.slice(end);
+        const pos = start + token.length;
+        el.focus();
+        if (typeof el.setSelectionRange === 'function') {
+            el.setSelectionRange(pos, pos);
+        }
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+
     async function cmpSendToChat(camp, btn = null) {
         const media = btn ? (btn.reply_media || []) : (camp.reply_media || []);
-        const replyText = String(btn ? (btn.reply_text || '') : (camp.reply_text || '')).trim();
+        const rawReplyText = String(btn ? (btn.reply_text || '') : (camp.reply_text || '')).trim();
+        const replyText = rawReplyText ? cmpRenderVariables(rawReplyText, cmpGetContactFirstName(), camp.promo_code || '') : '';
         if (!replyText && media.length === 0 && !camp.promo_code) {
             showNotification('У этой акции нет текста или фото для отправки', 'warning');
             return;
@@ -8508,6 +8577,13 @@
                     <div class="pcx-vx-field">
                         <label>Текст рассылки</label>
                         <textarea id="cmp-ed-btext" rows="4" placeholder="Текст акции...">${escHtml(c.broadcast_text)}</textarea>
+                        <div class="pcx-cmp-vars" data-vars-for="cmp-ed-btext">
+                            <span class="pcx-cmp-vars__lbl">Вставить:</span>
+                            <button type="button" class="pcx-cmp-var-chip" data-ins="{имя}">+ {имя}</button>
+                            <button type="button" class="pcx-cmp-var-chip" data-ins="{имя|друг}">+ {имя|друг}</button>
+                            <button type="button" class="pcx-cmp-var-chip" data-ins="{промокод}">+ {промокод}</button>
+                        </div>
+                        <div class="pcx-vx-muted">Переменные: {имя} - имя клиента (если имя не указано, запятая и пробел уберутся сами), {имя|друг} - с запасным словом, {промокод} - код акции. Работает в ВК, Telegram, MAX и чате amoCRM.</div>
                     </div>
                     <div class="pcx-vx-field">
                         <div class="pcx-vx-row">
@@ -8529,6 +8605,12 @@
                         <div class="pcx-vx-field">
                             <label>Ответ для менеджеров в чате (без кнопок в рассылке)</label>
                             <textarea id="cmp-ed-rtext" rows="3" placeholder="Вот наша весенняя подборка!">${escHtml(fallbackReplyText)}</textarea>
+                            <div class="pcx-cmp-vars" data-vars-for="cmp-ed-rtext">
+                                <span class="pcx-cmp-vars__lbl">Вставить:</span>
+                                <button type="button" class="pcx-cmp-var-chip" data-ins="{имя}">+ {имя}</button>
+                                <button type="button" class="pcx-cmp-var-chip" data-ins="{имя|друг}">+ {имя|друг}</button>
+                                <button type="button" class="pcx-cmp-var-chip" data-ins="{промокод}">+ {промокод}</button>
+                            </div>
                         </div>
                         <div class="pcx-vx-field">
                             <div class="pcx-vx-row">
@@ -8559,6 +8641,13 @@
         pcxEnhanceSelect(document.getElementById('cmp-np-dtype'));
         pcxEnhanceDateInput(document.getElementById('cmp-np-exp'), { placeholder: 'Без срока' });
         pcxEnhanceCombo(document.getElementById('cmp-ed-promo-code'), comboPromoItems);
+
+        modal.querySelectorAll('[data-vars-for] [data-ins]').forEach(chip => {
+            chip.onclick = () => {
+                const targetId = chip.closest('[data-vars-for]')?.dataset.varsFor;
+                if (targetId) cmpInsertAtCursor(document.getElementById(targetId), chip.dataset.ins);
+            };
+        });
 
         const drawMediaBox = (box, kept, pending, onChange) => {
             if (!box) return;
@@ -8631,6 +8720,12 @@
                         </div>
                         <div class="pcx-vx-field">
                             <textarea rows="2" data-btn-reply="${idx}" placeholder="Текст ответа (необяз. - если пусто и есть фото, уйдут только фото)">${escHtml(b.reply_text)}</textarea>
+                            <div class="pcx-cmp-vars" data-btn-vars="${idx}">
+                                <span class="pcx-cmp-vars__lbl">Вставить:</span>
+                                <button type="button" class="pcx-cmp-var-chip" data-ins="{имя}">+ {имя}</button>
+                                <button type="button" class="pcx-cmp-var-chip" data-ins="{имя|друг}">+ {имя|друг}</button>
+                                <button type="button" class="pcx-cmp-var-chip" data-ins="{промокод}">+ {промокод}</button>
+                            </div>
                         </div>
                         <div class="pcx-vx-field">
                             <div class="pcx-vx-row">
@@ -8655,6 +8750,9 @@
                     cntEl.className = 'pcx-cmp-counter' + (len > 40 ? ' is-over' : (len >= 34 ? ' is-warn' : ''));
                 };
                 repEl.oninput = () => { b.reply_text = repEl.value; };
+                buttonsListEl.querySelectorAll(`[data-btn-vars="${idx}"] [data-ins]`).forEach(chip => {
+                    chip.onclick = () => cmpInsertAtCursor(repEl, chip.dataset.ins);
+                });
                 filesEl.onchange = (e) => {
                     for (const f of Array.from(e.target.files || [])) {
                         if (b.kept.length + b.pending.length < 5) b.pending.push(f);
