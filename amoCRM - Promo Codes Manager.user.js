@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         amoCRM - Promo Codes & Bonus Manager
 // @namespace    http://tampermonkey.net/
-// @version      3.13.1
+// @version      3.13.2
 // @description  Управление промокодами, бонусными баллами, подарочными сертификатами и подписками в amoCRM: проверка, списание, аналитика кэшбека, применения промокодов и замен по флористам
 // @author       Вы
 // @match        https://*.amocrm.ru/*
@@ -6793,7 +6793,15 @@
         return (runs || []).slice(0, 5).map(r => {
             const pct = r.total_count > 0 ? Math.min(100, Math.round(((r.sent_count + r.skipped_count + r.error_count) / r.total_count) * 100)) : 0;
             const chName = { vk: 'ВКонтакте', tg: 'Telegram', max: 'MAX' }[r.channel] || r.channel;
-            const modeName = r.mode === 'test' ? 'Тест' : 'Рассылка';
+            let modeName = r.mode === 'test' ? 'Тест' : 'Рассылка';
+            if (r.channel === 'vk' && r.mode === 'live' && r.target_json) {
+                try {
+                    const t = JSON.parse(r.target_json);
+                    if (t.vk_outside_senler) modeName = 'Рассылка - вне Senler';
+                    else if (t.vk_live_all) modeName = 'Рассылка - все живые';
+                    else if (t.vk_all_active || (Array.isArray(t.vk_group_ids) && t.vk_group_ids.length)) modeName = 'Рассылка - Senler';
+                } catch (e) {}
+            }
             const activeRun = r.state === 'queued' || r.state === 'running';
             return `
                 <div class="pcx-cmp-run">
@@ -7522,6 +7530,33 @@
         const vkGroups = (cmpAudiences && cmpAudiences.vk_groups) || [];
         const vkAllActive = cmpAudiences && cmpAudiences.vk_all_active != null ? cmpAudiences.vk_all_active : null;
         const vkUpdating = !!(cmpAudiences && cmpAudiences.vk_stats_updating);
+        const vkLiveAll = cmpAudiences && cmpAudiences.vk_live_all != null ? cmpAudiences.vk_live_all : null;
+        const vkOutsideSenler = cmpAudiences && cmpAudiences.vk_outside_senler != null ? cmpAudiences.vk_outside_senler : null;
+        const vkLiveUpdating = !!(cmpAudiences && cmpAudiences.vk_live_updating);
+        const formatVkModeCount = (sel) => {
+            if (sel.vkMode === 'vk_outside_senler') return vkOutsideSenler != null ? vkOutsideSenler.toLocaleString('ru-RU') + ' чел.' : 'подсчёт...';
+            if (sel.vkMode === 'vk_live_all') return vkLiveAll != null ? vkLiveAll.toLocaleString('ru-RU') + ' чел.' : 'подсчёт...';
+            if (sel.vkMode === 'all') return vkAllActive != null ? vkAllActive.toLocaleString('ru-RU') + ' чел.' : 'подсчёт...';
+            return `выбрано: ${sel.vkGroups.size}`;
+        };
+        const formatVkModeHintHtml = (mode) => {
+            if (mode === 'vk_outside_senler') {
+                const base = vkOutsideSenler != null
+                    ? `Живые диалоги ВК, которых нет в активной базе Senler: <b>${vkOutsideSenler.toLocaleString('ru-RU')}</b>`
+                    : 'Идёт фоновый подсчёт живых диалогов ВК...';
+                return `<div class="pcx-vx-muted">${base}${(vkLiveUpdating || vkUpdating) ? ' (обновляется)' : ''}</div>`;
+            }
+            if (mode === 'vk_live_all') {
+                const base = vkLiveAll != null
+                    ? `Все живые диалоги ВК с разрешением на отправку (минус отписки): <b>${vkLiveAll.toLocaleString('ru-RU')}</b>`
+                    : 'Идёт фоновый подсчёт живых диалогов ВК...';
+                return `<div class="pcx-vx-muted">${base}${vkLiveUpdating ? ' (обновляется)' : ''}</div>`;
+            }
+            const base = vkAllActive != null
+                ? `Всего активных подписчиков Senler: <b>${vkAllActive.toLocaleString('ru-RU')}</b>`
+                : 'Идёт фоновый подсчёт подписчиков Senler...';
+            return `<div class="pcx-vx-muted">${base}${vkUpdating ? ' (обновляется)' : ''}</div>`;
+        };
         const tgAud = (cmpAudiences && cmpAudiences.tg) || {};
         const maxAud = (cmpAudiences && cmpAudiences.max) || {};
         const tgAdmins = Array.isArray(tgAud.admins) ? tgAud.admins : [];
@@ -7589,18 +7624,20 @@
                     <div class="pcx-cmp-channels">
                         <div class="pcx-cmp-chan">
                             <div class="pcx-cmp-chan__head">
-                                <label class="pcx-vx-check"><input type="checkbox" data-cmp-ch="${c.id}:vk" ${sel.useVK ? 'checked' : ''}> ВКонтакте (Senler)</label>
-                                <span class="pcx-vx-muted" data-cmp-vk-cnt="${c.id}">${sel.vkMode === 'all' ? (vkAllActive != null ? vkAllActive.toLocaleString('ru-RU') + ' чел.' : 'подсчёт...') : `выбрано: ${sel.vkGroups.size}`}</span>
+                                <label class="pcx-vx-check"><input type="checkbox" data-cmp-ch="${c.id}:vk" ${sel.useVK ? 'checked' : ''}> ВКонтакте</label>
+                                <span class="pcx-vx-muted" data-cmp-vk-cnt="${c.id}">${formatVkModeCount(sel)}</span>
                             </div>
                             <div class="pcx-vx-field">
                                 <label>Кому отправлять</label>
                                 <select data-cmp-vk-mode="${c.id}">
-                                    <option value="all" ${sel.vkMode === 'all' ? 'selected' : ''}>Все активные подписчики${vkAllActive != null ? ' (' + vkAllActive.toLocaleString('ru-RU') + ')' : ''}</option>
+                                    <option value="vk_outside_senler" ${sel.vkMode === 'vk_outside_senler' ? 'selected' : ''}>Живые ВК вне Senler${vkOutsideSenler != null ? ' (' + vkOutsideSenler.toLocaleString('ru-RU') + ')' : ''}</option>
+                                    <option value="vk_live_all" ${sel.vkMode === 'vk_live_all' ? 'selected' : ''}>Все живые ВК${vkLiveAll != null ? ' (' + vkLiveAll.toLocaleString('ru-RU') + ')' : ''}</option>
+                                    <option value="all" ${sel.vkMode === 'all' ? 'selected' : ''}>Все активные Senler${vkAllActive != null ? ' (' + vkAllActive.toLocaleString('ru-RU') + ')' : ''}</option>
                                     <option value="groups" ${sel.vkMode === 'groups' ? 'selected' : ''}>Выбранные группы Senler (${vkGroups.length})</option>
                                 </select>
                             </div>
-                            <div data-cmp-vk-allbox="${c.id}" style="display:${sel.vkMode === 'all' ? 'block' : 'none'};">
-                                <div class="pcx-vx-muted">${vkAllActive != null ? `Всего активных подписчиков: <b>${vkAllActive.toLocaleString('ru-RU')}</b>` : 'Идёт фоновый подсчёт подписчиков Senler...'}${vkUpdating ? ' (обновляется)' : ''}</div>
+                            <div data-cmp-vk-allbox="${c.id}" style="display:${sel.vkMode !== 'groups' ? 'block' : 'none'};">
+                                ${formatVkModeHintHtml(sel.vkMode)}
                             </div>
                             <div data-cmp-vk-grpbox="${c.id}" style="display:${sel.vkMode === 'groups' ? 'flex' : 'none'}; flex-direction:column; gap:6px;">
                                 <input type="text" placeholder="Поиск группы..." value="${escHtml(sel.vkFilter)}" data-cmp-vk-filter="${c.id}">
@@ -7786,9 +7823,7 @@
             const sel = cmpRunSelection(cid);
             const cntEl = panel.querySelector(`[data-cmp-vk-cnt="${cid}"]`);
             if (!cntEl) return;
-            cntEl.textContent = sel.vkMode === 'all'
-                ? (vkAllActive != null ? vkAllActive.toLocaleString('ru-RU') + ' чел.' : 'подсчёт...')
-                : `выбрано: ${sel.vkGroups.size}`;
+            cntEl.textContent = formatVkModeCount(sel);
         };
         panel.querySelectorAll('[data-cmp-vk-mode]').forEach(selEl => {
             selEl.onchange = () => {
@@ -7797,7 +7832,10 @@
                 sel.vkMode = selEl.value;
                 const allBox = panel.querySelector(`[data-cmp-vk-allbox="${cid}"]`);
                 const grpBox = panel.querySelector(`[data-cmp-vk-grpbox="${cid}"]`);
-                if (allBox) allBox.style.display = sel.vkMode === 'all' ? 'block' : 'none';
+                if (allBox) {
+                    allBox.style.display = sel.vkMode !== 'groups' ? 'block' : 'none';
+                    allBox.innerHTML = formatVkModeHintHtml(sel.vkMode);
+                }
                 if (grpBox) grpBox.style.display = sel.vkMode === 'groups' ? 'flex' : 'none';
                 updateVkCountLabel(cid);
             };
@@ -7951,9 +7989,11 @@
     async function cmpLaunchRuns(campaignId, items) {
         const sel = cmpRunSelection(campaignId);
         const vkAllActive = cmpAudiences && cmpAudiences.vk_all_active != null ? cmpAudiences.vk_all_active : null;
+        const vkLiveAll = cmpAudiences && cmpAudiences.vk_live_all != null ? cmpAudiences.vk_live_all : null;
+        const vkOutsideSenler = cmpAudiences && cmpAudiences.vk_outside_senler != null ? cmpAudiences.vk_outside_senler : null;
         const liveItems = items.filter(x => x.mode === 'live');
-        if (liveItems.some(x => x.channel === 'vk') && sel.vkMode !== 'all' && sel.vkGroups.size === 0) {
-            showNotification('Выберите «Все активные подписчики» или хотя бы одну группу Senler для рассылки ВКонтакте', 'warning');
+        if (liveItems.some(x => x.channel === 'vk') && sel.vkMode === 'groups' && sel.vkGroups.size === 0) {
+            showNotification('Выберите хотя бы одну группу Senler или другую аудиторию ВКонтакте', 'warning');
             return;
         }
         const testTargets = {};
@@ -7987,8 +8027,14 @@
             }
         }
         if (liveItems.length > 0) {
+            const vkLabel = (() => {
+                if (sel.vkMode === 'vk_outside_senler') return `ВК (живые вне Senler${vkOutsideSenler != null ? ': ' + vkOutsideSenler : ''})`;
+                if (sel.vkMode === 'vk_live_all') return `ВК (все живые${vkLiveAll != null ? ': ' + vkLiveAll : ''})`;
+                if (sel.vkMode === 'all') return `ВК (все активные Senler${vkAllActive != null ? ': ' + vkAllActive : ''})`;
+                return `ВК (${sel.vkGroups.size} гр.)`;
+            })();
             const labels = liveItems.map(x => ({
-                vk: sel.vkMode === 'all' ? `ВК (все активные${vkAllActive != null ? ': ' + vkAllActive : ''})` : `ВК (${sel.vkGroups.size} гр.)`,
+                vk: vkLabel,
                 tg: `Telegram (${sel.tgSegment})`,
                 max: 'MAX'
             }[x.channel]));
@@ -8002,6 +8048,8 @@
             } else {
                 if (it.channel === 'vk') {
                     if (sel.vkMode === 'all') target.vk_all_active = true;
+                    else if (sel.vkMode === 'vk_live_all') target.vk_live_all = true;
+                    else if (sel.vkMode === 'vk_outside_senler') target.vk_outside_senler = true;
                     else target.vk_group_ids = Array.from(sel.vkGroups);
                 }
                 if (it.channel === 'tg') target.tg_segment = sel.tgSegment;
