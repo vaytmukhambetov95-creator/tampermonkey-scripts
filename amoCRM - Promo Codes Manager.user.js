@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         amoCRM - Promo Codes & Bonus Manager
 // @namespace    http://tampermonkey.net/
-// @version      3.12.7
+// @version      3.12.8
 // @description  Управление промокодами, бонусными баллами, подарочными сертификатами и подписками в amoCRM: проверка, списание, аналитика кэшбека, применения промокодов и замен по флористам
 // @author       Вы
 // @match        https://*.amocrm.ru/*
@@ -28,7 +28,6 @@
     const FLORIST_FIELD_ID = 2952775;          // списковое поле «Флорист» в сделке
     const REPLACEMENT_CODE = 'замена';         // код-маркер замены (сравнение регистронезависимо)
     const CACHE_DURATION = 10 * 60 * 1000;
-    const ADMIN_PASSWORD = '4567';
     // Версия берётся из шапки (@version): константу с 3.5.0 забывали поднимать, и плашка
     // «Вышла новая версия» висела у всех. Без GM.info версии нет, и проверка обновлений
     // просто не запускается: вторая копия номера версии в коде снова отстала бы от шапки.
@@ -58,7 +57,6 @@
     let promoFieldQueue = Promise.resolve();
     let webAppUrl = '';
     let currentLeadBudget = 0;
-    let isAdminAuthorized = false;
     let currentContactId = null;
     let currentContactName = '';
     let currentBonusPoints = 0;
@@ -973,12 +971,6 @@
     function switchTab(tabName) {
         pcxClosePopovers();
         if (tabName !== 'campaigns') cmpStopPolling();
-        // Проверка прав администратора для вкладок "Добавить промокод" и "Аналитика"
-        if ((tabName === 'add' || tabName === 'analytics') && !isAdminAuthorized) {
-            showNotification('Доступ запрещён. Требуется авторизация администратора в разделе "Настройки"', 'warning');
-            switchTab('settings');
-            return;
-        }
 
         document.querySelectorAll('.promo-tab').forEach(tab => {
             tab.classList.toggle('active', tab.dataset.tab === tabName);
@@ -1859,7 +1851,13 @@
         }
     }
 
-    function renderBonusTab(container) {
+    async function renderBonusTab(container) {
+        if (!loyaltyMe) {
+            await loadLoyaltyMe().catch(() => null);
+        }
+        const activeTab = document.querySelector('.promo-tab.active')?.dataset?.tab;
+        if (!container.isConnected || (activeTab && activeTab !== 'bonus')) return;
+        const isAdmin = isLoyaltyAdmin();
         loadCurrentBonusPoints();
         
         const currentLeadUrl = window.location.href;
@@ -1876,7 +1874,7 @@
                     </div>
                 </div>
                 
-                ${isAdminAuthorized ? `
+                ${isAdmin ? `
                     <div style="background: white; padding: 20px; border-radius: 12px; margin-bottom: 30px; border: 1px solid #E7E7EC;">
                         <h3 style="margin: 0 0 20px 0; font-size: 18px; color: #2E9E63; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Прямое начисление/списание (Админ)</h3>
                         
@@ -1925,7 +1923,7 @@
                     </div>
                 ` : ''}
 
-                ${!isAdminAuthorized ? `
+                ${!isAdmin ? `
                     <div style="background: white; padding: 20px; border-radius: 12px; margin-bottom: 30px; border: 1px solid #E7E7EC;">
                         <h3 style="margin: 0 0 20px 0; font-size: 18px; color: #D64545; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Списание баллов</h3>
 
@@ -2096,7 +2094,7 @@
             </div>
         `;
 
-        if (isAdminAuthorized) {
+        if (isAdmin) {
             const addBtn = document.getElementById('add-bonus-btn');
             const subtractBtn = document.getElementById('subtract-bonus-btn');
             
@@ -2180,7 +2178,7 @@
                     </div>
                 </div>
 
-                ${isAdminAuthorized ? renderPromoAnalyticsBlockHtml() : ''}
+                ${renderPromoAnalyticsBlockHtml()}
 
                 <hr style="border: none; border-top: 1px solid #E7E7EC; margin: 30px 0;">
 
@@ -2229,10 +2227,8 @@
         // Загружаем статистику друзей сотрудников
         loadAndRenderFriendsStats();
 
-        // Инициализируем блок аналитики применения промокодов (только для админа)
-        if (isAdminAuthorized) {
-            initPromoAnalyticsBlock();
-        }
+        // Инициализируем блок аналитики применения промокодов
+        initPromoAnalyticsBlock();
     }
 
     function renderListError(message) {
@@ -2353,7 +2349,7 @@
             const missingBadge = isMissingInBase ? `
                 <div style="display: flex; align-items: center; gap: 8px; margin-top: 8px; padding: 8px 10px; background: #FCF4E8; border-radius: 10px;">
                     <span style="font-size: 12px; color: #A85F0F; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif; font-weight: 600;">Нет в базе - проверка и сайт его не знают</span>
-                    ${isAdminAuthorized ? `<button class="add-to-base-btn" data-promo-code="${escHtml(parseAmoCRMPromoCode(promo.value).code)}" style="
+                    <button class="add-to-base-btn" data-promo-code="${escHtml(parseAmoCRMPromoCode(promo.value).code)}" style="
                         padding: 4px 10px;
                         background: #E6407A;
                         color: white;
@@ -2364,7 +2360,7 @@
                         font-weight: 600;
                         font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
                         margin-left: auto;
-                    ">Завести в базе</button>` : ''}
+                    ">Завести в базе</button>
                 </div>
             ` : '';
             return `
@@ -2655,148 +2651,10 @@
         container.innerHTML = `
             <div style="max-width: 600px; margin: 0 auto;">
                 <div id="loyalty-settings-box"></div>
-
-                <hr style="border: none; border-top: 2px solid #E7E7EC; margin: 30px 0;">
-                
-                <div style="background: ${isAdminAuthorized ? '#E6F4EC' : '#FCF4E8'}; padding: 20px; border-radius: 14px;">
-                    <h3 style="margin: 0 0 15px 0; font-size: 16px; color: ${isAdminAuthorized ? '#1E6B44' : '#A85F0F'}; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">
-                        ${isAdminAuthorized ? 'Режим администратора': 'Защита данных'}
-                    </h3>
-                    <p style="margin: 0 0 15px 0; font-size: 13px; color: ${isAdminAuthorized ? '#1E6B44' : '#A85F0F'}; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">
-                        ${isAdminAuthorized ? 'Вы авторизованы. Разрешено добавлять и удалять промокоды.' : 'Для добавления и удаления промокодов требуется код администратора.'}
-                    </p>
-                    ${isAdminAuthorized ? `
-                        <button id="admin-logout-btn" style="
-                            width: 100%;
-                            padding: 12px;
-                            background: #D64545;
-                            color: white;
-                            border: none;
-                            border-radius: 10px;
-                            cursor: pointer;
-                            font-size: 14px;
-                            font-weight: 600;
-                            font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
-                            box-shadow: 0 4px 15px rgba(255, 82, 82, 0.3);
-                            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-                        ">Выйти из режима администратора</button>
-                    ` : `
-                        <button id="admin-auth-btn" style="
-                            width: 100%;
-                            padding: 12px;
-                            background: #C77A18;
-                            color: white;
-                            border: none;
-                            border-radius: 10px;
-                            cursor: pointer;
-                            font-size: 14px;
-                            font-weight: 600;
-                            font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
-                            box-shadow: 0 4px 15px rgba(255, 152, 0, 0.3);
-                            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-                        ">Ввести код администратора</button>
-                    `}
-                </div>
-
             </div>
         `;
-
-        if (isAdminAuthorized) {
-            const adminLogoutBtn = document.getElementById('admin-logout-btn');
-            if (adminLogoutBtn) {
-                adminLogoutBtn.onclick = () => {
-                    if (confirm('Выйти из режима администратора?')) {
-                        isAdminAuthorized = false;
-                        localStorage.removeItem('promo_admin_authorized');
-                        showNotification('Вы вышли из режима администратора', 'success');
-                        switchTab('settings');
-                    }
-                };
-            }
-        } else {
-            const adminAuthBtn = document.getElementById('admin-auth-btn');
-            if (adminAuthBtn) {
-                adminAuthBtn.onclick = () => {
-                    showAdminPasswordModal();
-                };
-            }
-        }
 
         renderLoyaltySettings(document.getElementById('loyalty-settings-box'));
-    }
-
-    function showAdminPasswordModal() {
-        injectStyles();
-
-        const overlay = document.createElement('div');
-        overlay.className = 'pcx';
-        overlay.style.cssText = `
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            position: fixed;
-            inset: 0;
-            background: rgba(18, 18, 26, 0.55);
-            z-index: 10001;
-        `;
-
-        const modal = document.createElement('div');
-        modal.style.cssText = `
-            width: min(380px, 92vw);
-            padding: 26px;
-            background: #fff;
-            border-radius: 16px;
-            box-shadow: 0 30px 80px rgba(16, 16, 28, 0.3);
-        `;
-
-        modal.innerHTML = `
-            <h3 style="margin: 0 0 6px; font-size: 17px; font-weight: 700; letter-spacing: -0.02em; color: #16161A;">Код администратора</h3>
-            <p style="margin: 0 0 18px; font-size: 13px; font-weight: 500; color: #9C9CA8;">Нужен для добавления промокодов и аналитики</p>
-            <input type="password" id="admin-password-input" placeholder="Введите код"
-                style="width: 100%; height: 42px; padding: 0 14px; border: 1px solid #E7E7EC; border-radius: 10px;
-                       font-size: 15px; font-weight: 600; letter-spacing: 3px; text-align: center;
-                       color: #16161A; outline: none; margin-bottom: 16px;">
-            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
-                <button id="cancel-password-btn" class="pcx-btn pcx-btn--ghost">Отмена</button>
-                <button id="submit-password-btn" class="pcx-btn pcx-btn--primary">Войти</button>
-            </div>
-        `;
-
-        overlay.appendChild(modal);
-        document.body.appendChild(overlay);
-
-        const passwordInput = document.getElementById('admin-password-input');
-        const submitBtn = document.getElementById('submit-password-btn');
-        const cancelBtn = document.getElementById('cancel-password-btn');
-
-        passwordInput.focus();
-
-        const checkPassword = () => {
-            const enteredPassword = passwordInput.value;
-            if (enteredPassword === ADMIN_PASSWORD) {
-                isAdminAuthorized = true;
-                localStorage.setItem('promo_admin_authorized', 'true');
-                overlay.remove();
-                showNotification('Авторизация успешна! Разрешено добавлять и удалять промокоды', 'success');
-                switchTab('settings');
-            } else {
-                passwordInput.value = '';
-                passwordInput.style.borderColor = '#D64545';
-                showNotification('Неверный код администратора', 'error');
-                setTimeout(() => {
-                    passwordInput.style.borderColor = '#E7E7EC';
-                }, 2000);
-            }
-        };
-
-        submitBtn.onclick = checkPassword;
-        cancelBtn.onclick = () => overlay.remove();
-        overlay.onclick = (e) => {
-            if (e.target === overlay) overlay.remove();
-        };
-        passwordInput.addEventListener('keypress', (e) => {
-            if (e.key === 'Enter') checkPassword();
-        });
     }
 
     async function checkPromoCode() {
@@ -3018,11 +2876,6 @@
     async function addPromoCode() {
         const resultDiv = document.getElementById('add-promo-result');
         const saveBtn = document.getElementById('add-promo-save-btn');
-
-        if (!isAdminAuthorized) {
-            showResult(resultDiv, 'Для добавления промокодов требуется авторизация. Перейдите в раздел "Настройки"', 'warning');
-            return;
-        }
 
         const code = document.getElementById('new-promo-code').value.trim().toUpperCase();
         const type = document.getElementById('new-promo-type').value;
@@ -4141,9 +3994,10 @@
 
     async function deleteGooglePromoCode(code) {
         console.log('deleteGooglePromoCode вызвана с кодом:', code);
-        
-        if (!isAdminAuthorized) {
-            showNotification('Для удаления промокодов требуется авторизация. Перейдите в раздел "Настройки"', 'warning');
+
+        if (!loyaltyMe) await loadLoyaltyMe().catch(() => null);
+        if (!isLoyaltyAdmin()) {
+            showNotification('Для удаления промокодов нужен токен администратора (вкладка «Настройки»)', 'warning');
             return;
         }
         
@@ -4187,8 +4041,9 @@
     }
 
     async function deleteAmoCRMPromoCode(code, enumId) {
-        if (!isAdminAuthorized) {
-            showNotification('Для удаления промокодов требуется авторизация. Перейдите в раздел "Настройки"', 'warning');
+        if (!loyaltyMe) await loadLoyaltyMe().catch(() => null);
+        if (!isLoyaltyAdmin()) {
+            showNotification('Для удаления промокодов нужен токен администратора (вкладка «Настройки»)', 'warning');
             return;
         }
         
@@ -4352,10 +4207,13 @@
     async function modifyBonusPoints(action, inputId = 'bonus-points-input', resultId = 'bonus-result') {
         const resultDiv = document.getElementById(resultId);
 
-        // Проверка авторизации: начисление требует админа, списание - нет
-        if (!isAdminAuthorized && action === 'add') {
-            showResult(resultDiv, 'Для начисления баллов требуется авторизация. Перейдите в раздел "Настройки"', 'warning');
-            return;
+        // Проверка роли: прямое начисление требует токен администратора, списание - нет
+        if (action === 'add') {
+            if (!loyaltyMe) await loadLoyaltyMe().catch(() => null);
+            if (!isLoyaltyAdmin()) {
+                showResult(resultDiv, 'Для прямого начисления баллов нужен токен администратора (вкладка «Настройки»)', 'warning');
+                return;
+            }
         }
 
         if (!currentContactId) {
@@ -4518,7 +4376,7 @@
                             font-weight: 600;
                         ">Перейти в сделку</a>
                         
-                        ${isAdminAuthorized && request.status === 'ожидает' ? `
+                        ${isLoyaltyAdmin() && request.status === 'ожидает' ? `
                             <div style="display: flex; gap: 10px;">
                                 <button class="approve-request-btn" data-request-id="${request.requestId}" data-contact-id="${request.contactId}" data-points="${request.points}" style="
                                     padding: 8px 16px;
@@ -5534,6 +5392,10 @@
 
     function canLoyalty(perm) {
         return !!(loyaltyMe && Array.isArray(loyaltyMe.perms) && loyaltyMe.perms.includes(perm));
+    }
+
+    function isLoyaltyAdmin() {
+        return !!(loyaltyMe && loyaltyMe.role === 'admin');
     }
 
     // ---------- мелочи ----------
@@ -8778,7 +8640,7 @@
         box.innerHTML = `
             <section class="pcx-vx pcx-vx-block">
                 <h3 class="pcx-vx-block__title">Доступ к сервису лояльности</h3>
-                <div class="pcx-vx-muted">Токен выдаёт администратор. С ним промокоды и бонусы работают напрямую через сервис, быстрее. Во вкладке «Подписки и сертификаты» от него зависят права: менеджер проверяет и списывает, администратор ещё выпускает, возвращает и блокирует.</div>
+                <div class="pcx-vx-muted">Токен менеджера даёт работу с промокодами (проверка, добавление, аналитика), акциями и рассылками, списанием сертификатов и бонусов. Токен администратора дополнительно открывает выпуск, возврат и блокировку сертификатов, прямое начисление и одобрение бонусов, а также удаление промокодов.</div>
                 <div class="pcx-vx-field">
                     <label>Адрес сервиса</label>
                     <input type="text" data-vx="url" value="${escHtml(url)}">
@@ -8816,6 +8678,7 @@
             await GM.setValue(LOYALTY_URL_KEY, newUrl === LOYALTY_DEFAULT_URL ? '' : newUrl);
             await GM.setValue(LOYALTY_TOKEN_KEY, newToken);
             loyaltyMe = null;
+            cmpQuickCache = null;
             await refreshPromoBackend();
             if (!newToken && !embedded) {
                 status.innerHTML = vxNote('warn', 'Токен не указан');
@@ -8829,6 +8692,7 @@
                 if (!confirm('Удалить токен доступа с этого компьютера?')) return;
                 await GM.setValue(LOYALTY_TOKEN_KEY, '');
                 loyaltyMe = null;
+                cmpQuickCache = null;
                 await refreshPromoBackend();
                 renderLoyaltySettings(box);
             };
@@ -8861,8 +8725,8 @@
     function loadSettings() {
         localStorage.removeItem('promo_webapp_url');
         localStorage.removeItem('promo_last_sync');   // после 3.8.0 его никто не читает
+        localStorage.removeItem('promo_admin_authorized');
         webAppUrl = resolvePromoBackendUrl();
-        isAdminAuthorized = localStorage.getItem('promo_admin_authorized') === 'true';
         const cachedPromos = getCachedPromoCodes();
         if (cachedPromos) {
             promoCodesCache = cachedPromos;
@@ -8942,6 +8806,9 @@
         currentLeadBudget = getLeadBudget();
         overlay.style.display = 'block';
         switchTab('check');
+        if (!loyaltyMe) {
+            loadLoyaltyMe().catch(() => null);
+        }
         
         if (amoCRMPromoCodes.length === 0) {
             await syncWithAmoCRM(true);
