@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         amoCRM - Promo Codes & Bonus Manager
 // @namespace    http://tampermonkey.net/
-// @version      3.12.8
+// @version      3.13.0
 // @description  Управление промокодами, бонусными баллами, подарочными сертификатами и подписками в amoCRM: проверка, списание, аналитика кэшбека, применения промокодов и замен по флористам
 // @author       Вы
 // @match        https://*.amocrm.ru/*
@@ -727,6 +727,19 @@
             .pcx-cmp-arch__info { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
             .pcx-cmp-arch__title { font-size: 13.5px; font-weight: 600; color: var(--pcx-text); }
             #promo-codes-overlay .pcx-cmp-arch button.pcx-btn--sm { height: 30px; padding: 0 10px !important; font-size: 12.5px !important; }
+            .pcx-cmp-btn-list { display: flex; flex-direction: column; gap: 10px; }
+            .pcx-cmp-btn-card { background: var(--pcx-surface); border: 1px solid var(--pcx-border); border-radius: 12px;
+                padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+            .pcx-cmp-btn-card__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+            .pcx-cmp-btn-card__num { font-size: 13px; font-weight: 700; color: var(--pcx-text); }
+            .pcx-cmp-btn-card__acts { display: flex; align-items: center; gap: 6px; }
+            #promo-codes-overlay button.pcx-btn--xs { height: 28px; padding: 0 9px !important; font-size: 12px !important; }
+            .pcx-cmp-send-branches { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+            .pcx-cmp-send-branch { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+                padding: 8px 10px; background: var(--pcx-surface-2); border: 1px solid var(--pcx-border); border-radius: 10px; }
+            .pcx-cmp-send-branch__info { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+            .pcx-cmp-send-branch__title { font-size: 13px; font-weight: 600; color: var(--pcx-text); }
+            .pcx-cmp-send-branch__sub { font-size: 12px; color: var(--pcx-text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 340px; }
 
             /* Кастомные выпадающие списки, календарь и выбор промокода */
             .pcx-sel { position: relative; width: 100%; }
@@ -6899,11 +6912,12 @@
         return cmpRunStateByCamp.get(campId);
     }
 
-    async function loyaltyUploadMedia(campaignId, kind, file) {
+    async function loyaltyUploadMedia(campaignId, kind, file, buttonId = 0) {
         const { url, token } = await getLoyaltySettings();
         if (!token) throw new Error('Не задан токен доступа');
         const fd = new FormData();
         fd.append('kind', kind);
+        if (buttonId > 0) fd.append('button_id', String(buttonId));
         fd.append('file', file, file.name || 'photo.jpg');
         return new Promise((resolve, reject) => {
             GM.xmlHttpRequest({
@@ -7117,9 +7131,9 @@
         return true;
     }
 
-    async function cmpSendToChat(camp) {
-        const media = camp.reply_media || [];
-        const replyText = String(camp.reply_text || '').trim();
+    async function cmpSendToChat(camp, btn = null) {
+        const media = btn ? (btn.reply_media || []) : (camp.reply_media || []);
+        const replyText = String(btn ? (btn.reply_text || '') : (camp.reply_text || '')).trim();
         if (!replyText && media.length === 0 && !camp.promo_code) {
             showNotification('У этой акции нет текста или фото для отправки', 'warning');
             return;
@@ -7252,6 +7266,78 @@
         return `<span class="pcx-vx-badge pcx-vx-badge--${cls}">${label}</span>`;
     }
 
+    function cmpEffectiveButtons(c) {
+        if (Array.isArray(c.buttons) && c.buttons.length > 0) {
+            return c.buttons.filter(b => b && String(b.label || '').trim() !== '');
+        }
+        if (c.button_label && String(c.button_label).trim() !== '') {
+            return [{ id: 0, label: c.button_label, reply_text: c.reply_text || '', reply_media: c.reply_media || [] }];
+        }
+        return [];
+    }
+
+    function cmpRenderSendBranchesHtml(c, compact) {
+        const btns = cmpEffectiveButtons(c);
+        if (btns.length <= 1) {
+            const b = btns[0] || null;
+            const rText = String(b ? (b.reply_text || '') : (c.reply_text || '')).trim();
+            const rMedia = b ? (b.reply_media || []) : (c.reply_media || []);
+            return `
+                ${rText ? (compact ? `<div class="pcx-cmp-quick__text">${escHtml(rText)}</div>` : `<pre class="pcx-cmp-pre">${escHtml(rText)}</pre>`) : ''}
+                ${rMedia.length ? `<div class="pcx-cmp-thumbs">${rMedia.map(m => `<div class="pcx-cmp-thumb"><img data-cmp-media="${m.id}" alt=""></div>`).join('')}</div>` : ''}`;
+        }
+        return `
+            <div class="pcx-cmp-send-branches">
+                ${btns.map((b, idx) => {
+                    const mCnt = (b.reply_media || []).length;
+                    const txt = String(b.reply_text || '').trim();
+                    const subParts = [];
+                    if (mCnt) subParts.push(`фото: ${mCnt}`);
+                    if (txt) subParts.push(txt);
+                    const sub = subParts.join(' - ') || 'только промокод и фиксация в чате';
+                    return `
+                        <div class="pcx-cmp-send-branch">
+                            <div class="pcx-cmp-send-branch__info">
+                                <span class="pcx-cmp-send-branch__title">${escHtml(b.label)}</span>
+                                <span class="pcx-cmp-send-branch__sub">${escHtml(sub)}</span>
+                            </div>
+                            <button type="button" class="pcx-btn pcx-btn--primary pcx-btn--sm" data-cmp-send-branch="${c.id}:${idx}">Отправить${c.promo_code ? ' и код' : ''}</button>
+                        </div>`;
+                }).join('')}
+            </div>`;
+    }
+
+    function cmpBindSendButtons(root, campaigns) {
+        root.querySelectorAll('[data-cmp-send], [data-cmp-quick-send]').forEach(btn => {
+            btn.onclick = async () => {
+                const cid = Number(btn.dataset.cmpSend || btn.dataset.cmpQuickSend);
+                const c = campaigns.find(x => x.id === cid);
+                if (!c) return;
+                const btns = cmpEffectiveButtons(c);
+                btn.disabled = true;
+                try {
+                    await cmpSendToChat(c, btns[0] || null);
+                } finally {
+                    if (btn.isConnected) btn.disabled = false;
+                }
+            };
+        });
+        root.querySelectorAll('[data-cmp-send-branch]').forEach(btn => {
+            btn.onclick = async () => {
+                const [cidRaw, idxRaw] = String(btn.dataset.cmpSendBranch || '').split(':');
+                const c = campaigns.find(x => x.id === Number(cidRaw));
+                if (!c) return;
+                const b = cmpEffectiveButtons(c)[Number(idxRaw)] || null;
+                btn.disabled = true;
+                try {
+                    await cmpSendToChat(c, b);
+                } finally {
+                    if (btn.isConnected) btn.disabled = false;
+                }
+            };
+        });
+    }
+
     function renderCampaignsSendPanel(panel) {
         const active = cmpList.filter(c => c.status === 'active' && (!c.valid_until || c.valid_until >= new Date().toISOString().slice(0, 10)));
         if (active.length === 0) {
@@ -7262,36 +7348,27 @@
         const leadId = getCurrentLeadId();
         panel.innerHTML = `
             <div class="pcx-vx-block">
-                <div class="pcx-vx-muted">${leadId ? `Сделка №${leadId}: нажмите кнопку на нужной акции, чтобы поставить промокод в сделку и отправить подборку в открытый чат.` : 'Откройте сделку с чатом, чтобы отправлять подборки клиентам.'}</div>
-                ${active.map(c => `
-                    <div class="pcx-vx-card">
-                        <div class="pcx-vx-card__head">
-                            <div>
-                                <div class="pcx-vx-action__title">${escHtml(c.title)}</div>
-                                <div class="pcx-vx-row" style="margin-top: 6px;">
-                                    ${c.promo_code ? `<span class="pcx-vx-badge pcx-vx-badge--active">Промокод: ${escHtml(c.promo_code)}</span>` : '<span class="pcx-vx-muted">Без промокода</span>'}
-                                    ${c.valid_until ? `<span class="pcx-vx-muted">до ${escHtml(vxPlanDate(c.valid_until))}</span>` : ''}
+                <div class="pcx-vx-muted">${leadId ? `Сделка №${leadId}: нажмите кнопку на нужной акции (или ветке ответа), чтобы поставить промокод в сделку и отправить подборку в открытый чат.` : 'Откройте сделку с чатом, чтобы отправлять подборки клиентам.'}</div>
+                ${active.map(c => {
+                    const multi = cmpEffectiveButtons(c).length > 1;
+                    return `
+                        <div class="pcx-vx-card">
+                            <div class="pcx-vx-card__head">
+                                <div>
+                                    <div class="pcx-vx-action__title">${escHtml(c.title)}</div>
+                                    <div class="pcx-vx-row" style="margin-top: 6px;">
+                                        ${c.promo_code ? `<span class="pcx-vx-badge pcx-vx-badge--active">Промокод: ${escHtml(c.promo_code)}</span>` : '<span class="pcx-vx-muted">Без промокода</span>'}
+                                        ${c.valid_until ? `<span class="pcx-vx-muted">до ${escHtml(vxPlanDate(c.valid_until))}</span>` : ''}
+                                    </div>
                                 </div>
+                                ${multi ? '' : `<button class="pcx-btn pcx-btn--primary" data-cmp-send="${c.id}">Отправить в чат${c.promo_code ? ' и поставить код' : ''}</button>`}
                             </div>
-                            <button class="pcx-btn pcx-btn--primary" data-cmp-send="${c.id}">Отправить в чат${c.promo_code ? ' и поставить код' : ''}</button>
-                        </div>
-                        ${c.reply_text ? `<pre class="pcx-cmp-pre">${escHtml(c.reply_text)}</pre>` : ''}
-                        ${(c.reply_media && c.reply_media.length) ? `<div class="pcx-cmp-thumbs">${c.reply_media.map(m => `<div class="pcx-cmp-thumb"><img data-cmp-media="${m.id}" alt=""></div>`).join('')}</div>` : ''}
-                    </div>`).join('')}
+                            ${cmpRenderSendBranchesHtml(c, false)}
+                        </div>`;
+                }).join('')}
             </div>`;
         cmpHydrateImages(panel);
-        panel.querySelectorAll('[data-cmp-send]').forEach(btn => {
-            btn.onclick = async () => {
-                const c = active.find(x => x.id === Number(btn.dataset.cmpSend));
-                if (!c) return;
-                btn.disabled = true;
-                try {
-                    await cmpSendToChat(c);
-                } finally {
-                    if (btn.isConnected) btn.disabled = false;
-                }
-            };
-        });
+        cmpBindSendButtons(panel, active);
     }
 
     async function loadQuickCampaignsForCheckTab() {
@@ -7330,37 +7407,28 @@
                 <button type="button" class="pcx-cmp-link" data-cmp-quick-all>Все акции</button>
             </div>
             <div class="pcx-cmp-quick__list">
-                ${active.map(c => `
-                    <div class="pcx-cmp-quick__card">
-                        <div class="pcx-cmp-quick__top">
-                            <div style="min-width: 0;">
-                                <div class="pcx-cmp-quick__name">${escHtml(c.title)}</div>
-                                <div class="pcx-cmp-quick__meta">
-                                    ${c.promo_code ? `<span class="pcx-vx-badge pcx-vx-badge--active">Промокод: ${escHtml(c.promo_code)}</span>` : '<span class="pcx-vx-muted">Без промокода</span>'}
-                                    ${c.valid_until ? `<span class="pcx-vx-muted">до ${escHtml(vxPlanDate(c.valid_until))}</span>` : ''}
+                ${active.map(c => {
+                    const multi = cmpEffectiveButtons(c).length > 1;
+                    return `
+                        <div class="pcx-cmp-quick__card">
+                            <div class="pcx-cmp-quick__top">
+                                <div style="min-width: 0;">
+                                    <div class="pcx-cmp-quick__name">${escHtml(c.title)}</div>
+                                    <div class="pcx-cmp-quick__meta">
+                                        ${c.promo_code ? `<span class="pcx-vx-badge pcx-vx-badge--active">Промокод: ${escHtml(c.promo_code)}</span>` : '<span class="pcx-vx-muted">Без промокода</span>'}
+                                        ${c.valid_until ? `<span class="pcx-vx-muted">до ${escHtml(vxPlanDate(c.valid_until))}</span>` : ''}
+                                    </div>
                                 </div>
+                                ${multi ? '' : `<button type="button" class="pcx-btn pcx-btn--primary pcx-btn--sm" data-cmp-quick-send="${c.id}">Отправить в чат${c.promo_code ? ' и код' : ''}</button>`}
                             </div>
-                            <button type="button" class="pcx-btn pcx-btn--primary pcx-btn--sm" data-cmp-quick-send="${c.id}">Отправить в чат${c.promo_code ? ' и код' : ''}</button>
-                        </div>
-                        ${c.reply_text ? `<div class="pcx-cmp-quick__text">${escHtml(c.reply_text)}</div>` : ''}
-                        ${(c.reply_media && c.reply_media.length) ? `<div class="pcx-cmp-thumbs">${c.reply_media.map(m => `<div class="pcx-cmp-thumb"><img data-cmp-media="${m.id}" alt=""></div>`).join('')}</div>` : ''}
-                    </div>`).join('')}
+                            ${cmpRenderSendBranchesHtml(c, true)}
+                        </div>`;
+                }).join('')}
             </div>`;
         cmpHydrateImages(box);
         const allBtn = box.querySelector('[data-cmp-quick-all]');
         if (allBtn) allBtn.onclick = () => switchTab('campaigns');
-        box.querySelectorAll('[data-cmp-quick-send]').forEach(btn => {
-            btn.onclick = async () => {
-                const c = active.find(x => x.id === Number(btn.dataset.cmpQuickSend));
-                if (!c) return;
-                btn.disabled = true;
-                try {
-                    await cmpSendToChat(c);
-                } finally {
-                    if (btn.isConnected) btn.disabled = false;
-                }
-            };
-        });
+        cmpBindSendButtons(box, active);
     }
 
     async function renderCampaignsManagePanel(panel) {
@@ -7436,7 +7504,16 @@
                     <div class="pcx-vx-card">
                         <div class="pcx-vx-muted">Текст рассылки:</div>
                         <pre class="pcx-cmp-pre">${escHtml(c.broadcast_text || '(не задан)')}</pre>
-                        ${c.button_label ? `<div class="pcx-vx-muted">Кнопка: <b>${escHtml(c.button_label)}</b></div>` : ''}
+                        ${(() => {
+                            const cardBtns = cmpEffectiveButtons(c);
+                            if (cardBtns.length === 1) {
+                                return `<div class="pcx-vx-muted">Кнопка: <b>${escHtml(cardBtns[0].label)}</b></div>`;
+                            }
+                            if (cardBtns.length > 1) {
+                                return `<div class="pcx-vx-row" style="margin-top: 4px;"><span class="pcx-vx-muted">Кнопки (${cardBtns.length}, ${cardBtns.length <= 6 ? 'по 1 в ряд' : 'по 2 в ряд'}):</span> ${cardBtns.map(b => `<span class="pcx-vx-badge pcx-vx-badge--exhausted">${escHtml(b.label)}</span>`).join('')}</div>`;
+                            }
+                            return '';
+                        })()}
                         ${(c.broadcast_media && c.broadcast_media.length) ? `<div class="pcx-cmp-thumbs">${c.broadcast_media.map(m => `<div class="pcx-cmp-thumb"><img data-cmp-media="${m.id}" alt=""></div>`).join('')}</div>` : ''}
                     </div>
 
@@ -8317,14 +8394,26 @@
         const c = existing || {
             title: '', promo_code: '', status: 'active',
             broadcast_text: '', button_label: '', reply_text: '', valid_until: '',
-            broadcast_media: [], reply_media: []
+            broadcast_media: [], reply_media: [], buttons: []
         };
         let promoMode = c.promo_code ? 'existing' : 'none';
         let keptBroadcast = [...(c.broadcast_media || [])];
-        let keptReply = [...(c.reply_media || [])];
         let removedMediaIds = [];
         let pendingBroadcast = [];
-        let pendingReply = [];
+
+        const initBtns = (Array.isArray(c.buttons) && c.buttons.length > 0)
+            ? c.buttons
+            : (c.button_label ? [{ id: 0, label: c.button_label, reply_text: c.reply_text || '', reply_media: c.reply_media || [] }] : []);
+        const editorButtons = initBtns.map(b => ({
+            id: b.id || 0,
+            label: String(b.label || ''),
+            reply_text: String(b.reply_text || ''),
+            kept: [...(b.reply_media || [])],
+            pending: []
+        }));
+        let fallbackReplyText = editorButtons.length === 0 ? String(c.reply_text || '') : '';
+        let keptFallbackReply = editorButtons.length === 0 ? [...(c.reply_media || [])] : [];
+        let pendingFallbackReply = [];
 
         const host = document.getElementById('promo-codes-overlay') || document.body;
         const overlay = document.createElement('div');
@@ -8427,27 +8516,27 @@
                         </div>
                         <div class="pcx-cmp-thumbs" id="cmp-ed-bthumbs"></div>
                     </div>
-                    <div class="pcx-vx-field">
-                        <div class="pcx-vx-row pcx-vx-between">
-                            <label>Текст на кнопке (пусто - без кнопки)</label>
-                            <span class="pcx-cmp-counter" id="cmp-ed-btn-cnt">0 / 40 для ВК</span>
-                        </div>
-                        <input type="text" id="cmp-ed-btn" maxlength="64" placeholder="Получить подборку" value="${escHtml(c.button_label)}">
-                    </div>
                 </div>
 
                 <div class="pcx-cmp-sec">
-                    <h4 class="pcx-cmp-sec__title">Ответ после нажатия кнопки (и для менеджеров в чате)</h4>
-                    <div class="pcx-vx-field">
-                        <label>Текст ответа клиенту</label>
-                        <textarea id="cmp-ed-rtext" rows="3" placeholder="Вот наша весенняя подборка!">${escHtml(c.reply_text)}</textarea>
+                    <div class="pcx-cmp-sec__head">
+                        <h4 class="pcx-cmp-sec__title">Кнопки и ответы после нажатия (до 10 шт.)</h4>
+                        <button type="button" class="pcx-btn pcx-btn--secondary pcx-btn--sm" id="cmp-ed-add-btn">+ Добавить кнопку</button>
                     </div>
-                    <div class="pcx-vx-field">
-                        <div class="pcx-vx-row">
-                            <label class="pcx-btn pcx-btn--secondary">+ Фото ответа / каталога (до 5)<input type="file" id="cmp-ed-rfiles" accept="image/jpeg,image/png,image/webp" multiple style="display:none;"></label>
-                            <span class="pcx-vx-muted">Отправляются клиенту после нажатия кнопки и менеджерами из сделки</span>
+                    <div class="pcx-vx-muted">До 6 кнопок - по 1 в ряд, 7-10 кнопок - автоматически по 2 в ряд (максимум для ВК - 10 кнопок). У каждой кнопки свой текст и до 5 фото ответа; если оба пусты, клиенту просто уйдёт фиксация выбора в amoCRM.</div>
+                    <div class="pcx-cmp-btn-list" id="cmp-ed-buttons-list"></div>
+                    <div id="cmp-ed-fallback-reply" style="display:none; flex-direction:column; gap:10px;">
+                        <div class="pcx-vx-field">
+                            <label>Ответ для менеджеров в чате (без кнопок в рассылке)</label>
+                            <textarea id="cmp-ed-rtext" rows="3" placeholder="Вот наша весенняя подборка!">${escHtml(fallbackReplyText)}</textarea>
                         </div>
-                        <div class="pcx-cmp-thumbs" id="cmp-ed-rthumbs"></div>
+                        <div class="pcx-vx-field">
+                            <div class="pcx-vx-row">
+                                <label class="pcx-btn pcx-btn--secondary">+ Фото ответа / каталога (до 5)<input type="file" id="cmp-ed-rfiles" accept="image/jpeg,image/png,image/webp" multiple style="display:none;"></label>
+                                <span class="pcx-vx-muted">Отправляются менеджерами из сделки</span>
+                            </div>
+                            <div class="pcx-cmp-thumbs" id="cmp-ed-rthumbs"></div>
+                        </div>
                     </div>
                 </div>
 
@@ -8471,62 +8560,172 @@
         pcxEnhanceDateInput(document.getElementById('cmp-np-exp'), { placeholder: 'Без срока' });
         pcxEnhanceCombo(document.getElementById('cmp-ed-promo-code'), comboPromoItems);
 
-        const btnInput = document.getElementById('cmp-ed-btn');
-        const btnCnt = document.getElementById('cmp-ed-btn-cnt');
-        const updateBtnCounter = () => {
-            const len = btnInput.value.trim().length;
-            btnCnt.textContent = `${len} / 40 для ВК`;
-            btnCnt.className = 'pcx-cmp-counter' + (len > 40 ? ' is-over' : (len >= 34 ? ' is-warn' : ''));
+        const drawMediaBox = (box, kept, pending, onChange) => {
+            if (!box) return;
+            box.innerHTML = [
+                ...kept.map((m, idx) => `<div class="pcx-cmp-thumb"><img data-cmp-media="${m.id}" alt=""><button type="button" class="pcx-cmp-thumb__del" data-rm-kept="${idx}">x</button></div>`),
+                ...pending.map((f, idx) => {
+                    const u = URL.createObjectURL(f);
+                    return `<div class="pcx-cmp-thumb"><img src="${u}" alt=""><button type="button" class="pcx-cmp-thumb__del" data-rm-pend="${idx}">x</button></div>`;
+                })
+            ].join('');
+            cmpHydrateImages(box);
+            box.querySelectorAll('[data-rm-kept]').forEach(b => {
+                b.onclick = () => {
+                    const [rm] = kept.splice(Number(b.dataset.rmKept), 1);
+                    if (rm && rm.id) removedMediaIds.push(rm.id);
+                    onChange();
+                };
+            });
+            box.querySelectorAll('[data-rm-pend]').forEach(b => {
+                b.onclick = () => {
+                    pending.splice(Number(b.dataset.rmPend), 1);
+                    onChange();
+                };
+            });
         };
-        updateBtnCounter();
-        btnInput.addEventListener('input', updateBtnCounter);
 
-        const renderEditorThumbs = () => {
-            const draw = (boxId, kept, pending, maxCount) => {
-                const box = document.getElementById(boxId);
-                if (!box) return;
-                box.innerHTML = [
-                    ...kept.map((m, idx) => `<div class="pcx-cmp-thumb"><img data-cmp-media="${m.id}" alt=""><button type="button" class="pcx-cmp-thumb__del" data-rm-kept="${boxId}:${idx}">x</button></div>`),
-                    ...pending.map((f, idx) => {
-                        const u = URL.createObjectURL(f);
-                        return `<div class="pcx-cmp-thumb"><img src="${u}" alt=""><button type="button" class="pcx-cmp-thumb__del" data-rm-pend="${boxId}:${idx}">x</button></div>`;
-                    })
-                ].join('');
-                cmpHydrateImages(box);
-                box.querySelectorAll('[data-rm-kept]').forEach(b => {
-                    b.onclick = () => {
-                        const i = Number(b.dataset.rmKept.split(':')[1]);
-                        const [rm] = kept.splice(i, 1);
-                        if (rm) removedMediaIds.push(rm.id);
-                        renderEditorThumbs();
-                    };
-                });
-                box.querySelectorAll('[data-rm-pend]').forEach(b => {
-                    b.onclick = () => {
-                        const i = Number(b.dataset.rmPend.split(':')[1]);
-                        pending.splice(i, 1);
-                        renderEditorThumbs();
-                    };
-                });
-            };
-            draw('cmp-ed-bthumbs', keptBroadcast, pendingBroadcast, 3);
-            draw('cmp-ed-rthumbs', keptReply, pendingReply, 5);
+        const renderBroadcastThumbs = () => {
+            drawMediaBox(document.getElementById('cmp-ed-bthumbs'), keptBroadcast, pendingBroadcast, renderBroadcastThumbs);
         };
-        renderEditorThumbs();
+        renderBroadcastThumbs();
+
+        const buttonsListEl = document.getElementById('cmp-ed-buttons-list');
+        const fallbackBoxEl = document.getElementById('cmp-ed-fallback-reply');
+        const addBtnEl = document.getElementById('cmp-ed-add-btn');
+        const fallbackTextEl = document.getElementById('cmp-ed-rtext');
+        fallbackTextEl.addEventListener('input', () => { fallbackReplyText = fallbackTextEl.value; });
+
+        const renderFallbackThumbs = () => {
+            drawMediaBox(document.getElementById('cmp-ed-rthumbs'), keptFallbackReply, pendingFallbackReply, renderFallbackThumbs);
+        };
+
+        const renderEditorButtons = () => {
+            addBtnEl.disabled = editorButtons.length >= 10;
+            addBtnEl.textContent = `+ Добавить кнопку (${editorButtons.length}/10)`;
+            if (editorButtons.length === 0) {
+                buttonsListEl.style.display = 'none';
+                buttonsListEl.innerHTML = '';
+                fallbackBoxEl.style.display = 'flex';
+                renderFallbackThumbs();
+                return;
+            }
+            fallbackBoxEl.style.display = 'none';
+            buttonsListEl.style.display = 'flex';
+            buttonsListEl.innerHTML = editorButtons.map((b, idx) => {
+                const len = b.label.trim().length;
+                const cntCls = 'pcx-cmp-counter' + (len > 40 ? ' is-over' : (len >= 34 ? ' is-warn' : ''));
+                return `
+                    <div class="pcx-cmp-btn-card" data-btn-idx="${idx}">
+                        <div class="pcx-cmp-btn-card__head">
+                            <span class="pcx-cmp-btn-card__num">Кнопка ${idx + 1}</span>
+                            <div class="pcx-cmp-btn-card__acts">
+                                <span class="${cntCls}" data-btn-cnt="${idx}">${len} / 40 для ВК</span>
+                                <button type="button" class="pcx-btn pcx-btn--ghost pcx-btn--xs" data-btn-up="${idx}" ${idx === 0 ? 'disabled' : ''} title="Выше">↑</button>
+                                <button type="button" class="pcx-btn pcx-btn--ghost pcx-btn--xs" data-btn-down="${idx}" ${idx === editorButtons.length - 1 ? 'disabled' : ''} title="Ниже">↓</button>
+                                <button type="button" class="pcx-btn pcx-btn--danger pcx-btn--xs" data-btn-rm="${idx}">Удалить</button>
+                            </div>
+                        </div>
+                        <div class="pcx-vx-field">
+                            <input type="text" maxlength="64" data-btn-label="${idx}" placeholder="Текст на кнопке (например: Букеты до 3000)" value="${escHtml(b.label)}">
+                        </div>
+                        <div class="pcx-vx-field">
+                            <textarea rows="2" data-btn-reply="${idx}" placeholder="Текст ответа (необяз. - если пусто и есть фото, уйдут только фото)">${escHtml(b.reply_text)}</textarea>
+                        </div>
+                        <div class="pcx-vx-field">
+                            <div class="pcx-vx-row">
+                                <label class="pcx-btn pcx-btn--secondary pcx-btn--xs">+ Фото ответа (до 5)<input type="file" data-btn-files="${idx}" accept="image/jpeg,image/png,image/webp" multiple style="display:none;"></label>
+                                <span class="pcx-vx-muted">Загружено: ${b.kept.length + b.pending.length} / 5</span>
+                            </div>
+                            <div class="pcx-cmp-thumbs" data-btn-thumbs="${idx}"></div>
+                        </div>
+                    </div>`;
+            }).join('');
+
+            editorButtons.forEach((b, idx) => {
+                const lblEl = buttonsListEl.querySelector(`[data-btn-label="${idx}"]`);
+                const cntEl = buttonsListEl.querySelector(`[data-btn-cnt="${idx}"]`);
+                const repEl = buttonsListEl.querySelector(`[data-btn-reply="${idx}"]`);
+                const filesEl = buttonsListEl.querySelector(`[data-btn-files="${idx}"]`);
+                const thumbsEl = buttonsListEl.querySelector(`[data-btn-thumbs="${idx}"]`);
+                lblEl.oninput = () => {
+                    b.label = lblEl.value;
+                    const len = b.label.trim().length;
+                    cntEl.textContent = `${len} / 40 для ВК`;
+                    cntEl.className = 'pcx-cmp-counter' + (len > 40 ? ' is-over' : (len >= 34 ? ' is-warn' : ''));
+                };
+                repEl.oninput = () => { b.reply_text = repEl.value; };
+                filesEl.onchange = (e) => {
+                    for (const f of Array.from(e.target.files || [])) {
+                        if (b.kept.length + b.pending.length < 5) b.pending.push(f);
+                    }
+                    e.target.value = '';
+                    renderEditorButtons();
+                };
+                drawMediaBox(thumbsEl, b.kept, b.pending, renderEditorButtons);
+            });
+            buttonsListEl.querySelectorAll('[data-btn-up]').forEach(el => {
+                el.onclick = () => {
+                    const i = Number(el.dataset.btnUp);
+                    if (i <= 0) return;
+                    [editorButtons[i - 1], editorButtons[i]] = [editorButtons[i], editorButtons[i - 1]];
+                    renderEditorButtons();
+                };
+            });
+            buttonsListEl.querySelectorAll('[data-btn-down]').forEach(el => {
+                el.onclick = () => {
+                    const i = Number(el.dataset.btnDown);
+                    if (i >= editorButtons.length - 1) return;
+                    [editorButtons[i], editorButtons[i + 1]] = [editorButtons[i + 1], editorButtons[i]];
+                    renderEditorButtons();
+                };
+            });
+            buttonsListEl.querySelectorAll('[data-btn-rm]').forEach(el => {
+                el.onclick = () => {
+                    const i = Number(el.dataset.btnRm);
+                    const [removed] = editorButtons.splice(i, 1);
+                    if (removed && removed.kept) {
+                        removed.kept.forEach(m => { if (m && m.id) removedMediaIds.push(m.id); });
+                    }
+                    renderEditorButtons();
+                };
+            });
+        };
+
+        addBtnEl.onclick = () => {
+            if (editorButtons.length >= 10) return;
+            if (editorButtons.length === 0 && (fallbackReplyText.trim() || keptFallbackReply.length || pendingFallbackReply.length)) {
+                editorButtons.push({
+                    id: 0,
+                    label: '',
+                    reply_text: fallbackReplyText.trim(),
+                    kept: [...keptFallbackReply],
+                    pending: [...pendingFallbackReply]
+                });
+                fallbackReplyText = '';
+                fallbackTextEl.value = '';
+                keptFallbackReply = [];
+                pendingFallbackReply = [];
+            } else {
+                editorButtons.push({ id: 0, label: '', reply_text: '', kept: [], pending: [] });
+            }
+            renderEditorButtons();
+        };
+        renderEditorButtons();
 
         document.getElementById('cmp-ed-bfiles').onchange = (e) => {
             for (const f of Array.from(e.target.files || [])) {
                 if (keptBroadcast.length + pendingBroadcast.length < 3) pendingBroadcast.push(f);
             }
             e.target.value = '';
-            renderEditorThumbs();
+            renderBroadcastThumbs();
         };
         document.getElementById('cmp-ed-rfiles').onchange = (e) => {
             for (const f of Array.from(e.target.files || [])) {
-                if (keptReply.length + pendingReply.length < 5) pendingReply.push(f);
+                if (keptFallbackReply.length + pendingFallbackReply.length < 5) pendingFallbackReply.push(f);
             }
             e.target.value = '';
-            renderEditorThumbs();
+            renderFallbackThumbs();
         };
 
         modal.querySelectorAll('[data-pm]').forEach(btn => {
@@ -8553,13 +8752,24 @@
             const errBox = document.getElementById('cmp-ed-err');
             const saveBtn = document.getElementById('cmp-ed-save');
             errBox.innerHTML = '';
+            for (let i = 0; i < editorButtons.length; i++) {
+                if (!editorButtons[i].label.trim()) {
+                    errBox.innerHTML = vxNote('warn', `Укажите текст на кнопке №${i + 1} или удалите её`);
+                    return;
+                }
+            }
             const payload = {
                 title: document.getElementById('cmp-ed-title').value.trim(),
                 status: document.getElementById('cmp-ed-status').value,
                 valid_until: document.getElementById('cmp-ed-valid').value.trim(),
                 broadcast_text: document.getElementById('cmp-ed-btext').value.trim(),
-                button_label: document.getElementById('cmp-ed-btn').value.trim(),
-                reply_text: document.getElementById('cmp-ed-rtext').value.trim(),
+                button_label: editorButtons[0] ? editorButtons[0].label.trim() : '',
+                reply_text: editorButtons[0] ? editorButtons[0].reply_text.trim() : fallbackReplyText.trim(),
+                buttons: editorButtons.map(b => ({
+                    id: b.id || 0,
+                    label: b.label.trim(),
+                    reply_text: b.reply_text.trim()
+                })),
                 promo_code: ''
             };
             let createdWithDiscount = false;
@@ -8606,8 +8816,18 @@
                 for (const f of pendingBroadcast) {
                     await loyaltyUploadMedia(savedId, 'broadcast', f);
                 }
-                for (const f of pendingReply) {
-                    await loyaltyUploadMedia(savedId, 'reply', f);
+                if (editorButtons.length === 0) {
+                    for (const f of pendingFallbackReply) {
+                        await loyaltyUploadMedia(savedId, 'reply', f);
+                    }
+                } else {
+                    const savedBtns = (res.campaign && Array.isArray(res.campaign.buttons)) ? res.campaign.buttons : [];
+                    for (let i = 0; i < editorButtons.length; i++) {
+                        const btnId = savedBtns[i] ? savedBtns[i].id : 0;
+                        for (const f of editorButtons[i].pending) {
+                            await loyaltyUploadMedia(savedId, 'reply', f, btnId);
+                        }
+                    }
                 }
                 if (createdWithDiscount) {
                     localStorage.removeItem('promo_codes_cache');
