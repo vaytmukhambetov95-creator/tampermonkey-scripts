@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         amoCRM - Promo Codes & Bonus Manager
 // @namespace    http://tampermonkey.net/
-// @version      3.13.2
+// @version      3.13.3
 // @description  Управление промокодами, бонусными баллами, подарочными сертификатами и подписками в amoCRM: проверка, списание, аналитика кэшбека, применения промокодов и замен по флористам
 // @author       Вы
 // @match        https://*.amocrm.ru/*
@@ -6916,6 +6916,7 @@
                 vkGroups: new Set(),
                 vkFilter: '',
                 tgSegment: 'all',
+                maxSegment: 'all',
                 useVK: true,
                 useTG: true,
                 useMAX: true
@@ -7670,7 +7671,7 @@
                                 <select data-cmp-tg-seg="${c.id}">
                                     <option value="all" ${sel.tgSegment === 'all' ? 'selected' : ''}>Вся база${tgAud.all != null ? ' (' + tgAud.all + ')' : ''}</option>
                                     <option value="won" ${sel.tgSegment === 'won' ? 'selected' : ''}>Покупали${tgAud.won != null ? ' (' + tgAud.won + ')' : ''}</option>
-                                    <option value="lost" ${sel.tgSegment === 'lost' ? 'selected' : ''}>Не покупали${tgAud.lost != null ? ' (' + tgAud.lost + ')' : ''}</option>
+                                    <option value="not_bought" ${sel.tgSegment === 'not_bought' ? 'selected' : ''}>Не покупали${(tgAud.not_bought ?? tgAud.lost) != null ? ' (' + (tgAud.not_bought ?? tgAud.lost) + ')' : ''}</option>
                                 </select>
                             </div>
                             <div class="pcx-vx-muted">${tgAud.marketable != null ? `Доступно чатов: ${tgAud.marketable}` : 'Размеры сегментов обновятся автоматически'}</div>
@@ -7690,7 +7691,15 @@
                             <div class="pcx-cmp-chan__head">
                                 <label class="pcx-vx-check"><input type="checkbox" data-cmp-ch="${c.id}:max" ${sel.useMAX ? 'checked' : ''}> MAX Messenger</label>
                             </div>
-                            <div class="pcx-vx-muted">${maxAud.active_chats != null ? `Активных чатов: <b>${maxAud.active_chats}</b>` : 'База чатов MAX'}</div>
+                            <div class="pcx-vx-field">
+                                <label>Сегмент получателей</label>
+                                <select data-cmp-max-seg="${c.id}">
+                                    <option value="all" ${sel.maxSegment === 'all' ? 'selected' : ''}>Вся база${(maxAud.all ?? maxAud.active_chats) != null ? ' (' + (maxAud.all ?? maxAud.active_chats) + ')' : ''}</option>
+                                    <option value="won" ${sel.maxSegment === 'won' ? 'selected' : ''}>Покупали${maxAud.won != null ? ' (' + maxAud.won + ')' : ''}</option>
+                                    <option value="not_bought" ${maxAud.not_bought != null ? 'selected' : ''}>Не покупали${maxAud.not_bought != null ? ' (' + maxAud.not_bought + ')' : ''}</option>
+                                </select>
+                            </div>
+                            <div class="pcx-vx-muted">${maxAud.active_chats != null ? `Активных чатов: <b>${maxAud.active_chats}</b>${maxAud.segments_updating ? ' - считаем сегменты...' : (maxAud.won == null ? ' - сегменты считаются в фоне' : '')}` : 'База чатов MAX'}</div>
                             <div class="pcx-cmp-testbox">
                                 <div class="pcx-cmp-testbox__lbl">Тест (только админы)</div>
                                 <select data-cmp-max-test="${c.id}">
@@ -7935,6 +7944,12 @@
             };
             pcxEnhanceSelect(selEl);
         });
+        panel.querySelectorAll('[data-cmp-max-seg]').forEach(selEl => {
+            selEl.onchange = () => {
+                cmpRunSelection(Number(selEl.dataset.cmpMaxSeg)).maxSegment = selEl.value;
+            };
+            pcxEnhanceSelect(selEl);
+        });
         panel.querySelectorAll('[data-cmp-tg-test]').forEach(selEl => {
             selEl.onchange = () => {
                 cmpSetTestTarget('tg', selEl.value);
@@ -8033,10 +8048,11 @@
                 if (sel.vkMode === 'all') return `ВК (все активные Senler${vkAllActive != null ? ': ' + vkAllActive : ''})`;
                 return `ВК (${sel.vkGroups.size} гр.)`;
             })();
+            const segNames = { all: 'Вся база', won: 'Покупали', not_bought: 'Не покупали', lost: 'Не покупали' };
             const labels = liveItems.map(x => ({
                 vk: vkLabel,
-                tg: `Telegram (${sel.tgSegment})`,
-                max: 'MAX'
+                tg: `Telegram (${segNames[sel.tgSegment] || sel.tgSegment})`,
+                max: `MAX (${segNames[sel.maxSegment] || sel.maxSegment})`
             }[x.channel]));
             if (!confirm(`Запустить живую рассылку по каналам: ${labels.join(', ')}?`)) return;
         }
@@ -8053,6 +8069,7 @@
                     else target.vk_group_ids = Array.from(sel.vkGroups);
                 }
                 if (it.channel === 'tg') target.tg_segment = sel.tgSegment;
+                if (it.channel === 'max') target.max_segment = sel.maxSegment;
             }
             try {
                 await loyaltyRequest('POST', `/api/v1/campaigns/${campaignId}/runs`, {
