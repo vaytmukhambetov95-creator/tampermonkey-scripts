@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         amoCRM - Promo Codes & Bonus Manager
 // @namespace    http://tampermonkey.net/
-// @version      3.13.3
+// @version      3.14.0
 // @description  Управление промокодами, бонусными баллами, подарочными сертификатами и подписками в amoCRM: проверка, списание, аналитика кэшбека, применения промокодов и замен по флористам
 // @author       Вы
 // @match        https://*.amocrm.ru/*
@@ -823,6 +823,23 @@
                 background: var(--pcx-surface-2); font-size: 12px !important; font-weight: 600 !important; color: var(--pcx-text-2); cursor: pointer;
             }
             #promo-codes-overlay button.pcx-cal__quick:hover { background: var(--pcx-accent-soft); border-color: transparent !important; color: var(--pcx-accent); filter: none !important; }
+
+            /* Единая модалка промокодов, поиск и быстрые акции */
+            .pcx-promo-modal-overlay { z-index: 10010; }
+            .pcx-promo-search { width: 100%; margin-bottom: 12px; }
+            .pcx-promo-desc-box { background: var(--pcx-accent-soft); border: 1px solid #F6CBD9; border-radius: 10px;
+                padding: 10px 12px; font-size: 13.5px; font-weight: 600; color: var(--pcx-text); line-height: 1.45; }
+            .pcx-promo-preview { padding: 10px 12px; border-radius: 10px; background: var(--pcx-surface);
+                border: 1px solid var(--pcx-border); font-size: 12.5px; color: var(--pcx-text-2); line-height: 1.45; }
+            .pcx-promo-preview strong { color: var(--pcx-text); }
+            .pcx-promo-badge-accent { background: var(--pcx-accent-soft); color: var(--pcx-accent); }
+            .pcx-promo-badge-site { background: #E6F4EC; color: #1E6B44; }
+            .pcx-promo-badge-local { background: #EEEEF2; color: var(--pcx-text-2); }
+            .pcx-promo-phones-list { display: flex; flex-direction: column; gap: 6px; }
+            .pcx-promo-phone-row { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+                padding: 8px 12px; background: var(--pcx-surface); border: 1px solid var(--pcx-border); border-radius: 10px; }
+            .pcx-promo-edit-row { display: flex; align-items: center; gap: 8px; }
+            .pcx-promo-edit-row input { flex: 1 1 0; min-width: 0; }
         `;
         document.head.appendChild(style);
     }
@@ -940,7 +957,6 @@
         { key: 'bonus', label: 'Бонусы' },
         { key: 'vouchers', label: 'Подписки и сертификаты' },
         { key: 'campaigns', label: 'Акции и рассылки' },
-        { key: 'add', label: 'Добавить промокод' },
         { key: 'analytics', label: 'Аналитика' },
         { key: 'settings', label: 'Настройки' }
     ];
@@ -996,8 +1012,6 @@
         const content = document.getElementById('promo-modal-content');
         if (tabName === 'check') {
             renderCheckTab(content);
-        } else if (tabName === 'add') {
-            renderAddTab(content);
         } else if (tabName === 'list') {
             renderListTab(content);
         } else if (tabName === 'bonus') {
@@ -1019,7 +1033,7 @@
                 <div class="pcx-check-form">
                     <div style="margin-bottom: 20px;">
                         <label style="display: block; margin-bottom: 8px; font-weight: 600; color: #16161A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Промокод:</label>
-                        <input type="text" id="promo-code-input" placeholder="Введите промокод" 
+                        <input type="text" id="promo-code-input" placeholder="Введите или выберите промокод..." autocomplete="off"
                             style="width: 100%; padding: 12px; border: 1px solid #E7E7EC; border-radius: 10px; font-size: 14px; box-sizing: border-box; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">
                     </div>
                     
@@ -1082,19 +1096,14 @@
         const employeeReferralBlock = document.getElementById('employee-referral-block');
         const employeeReferralSelect = document.getElementById('employee-referral-select');
 
-        promoCodeInput.addEventListener('input', async () => {
+        const syncReferralBlock = async () => {
             const inputCode = promoCodeInput.value.trim().toUpperCase();
             const friendsCode = await GM.getValue('friendsPromoCode', '');
 
             if (friendsCode && inputCode === friendsCode.toUpperCase()) {
-                // Показываем блок и заполняем список сотрудников
                 employeeReferralBlock.style.display = 'block';
-
-                // Загружаем список сотрудников из настроек
                 const employeesList = await GM.getValue('employeesList', '');
                 const employees = employeesList.split('\n').map(e => e.trim()).filter(e => e);
-
-                // Очищаем и заполняем select
                 employeeReferralSelect.innerHTML = '<option value="">-- Выберите сотрудника --</option>';
                 employees.forEach(emp => {
                     const option = document.createElement('option');
@@ -1105,7 +1114,18 @@
             } else {
                 employeeReferralBlock.style.display = 'none';
             }
+        };
+
+        promoCodeInput.addEventListener('input', syncReferralBlock);
+        pcxEnhanceCombo(promoCodeInput, () => getCheckPromoComboItems(), {
+            onSelect: () => {
+                syncReferralBlock();
+                checkPromoCode();
+            }
         });
+
+        // Тихо подгружаем свежий список промокодов для живого поиска и быстрых акций
+        syncWithGoogleSheet(true).catch(() => {});
 
         // Автозаполнение телефона из карточки контакта
         autoFillClientPhone();
@@ -1159,208 +1179,439 @@
         }
     }
 
-    function renderAddTab(container) {
-        container.innerHTML = `
-            <div style="max-width: 600px; margin: 0 auto;">
-                <div style="margin-bottom: 15px;">
-                    <label style="display: block; margin-bottom: 8px; font-weight: 600; color: #16161A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Промокод:*</label>
-                    <input type="text" id="new-promo-code" placeholder="MAMA3" 
-                        style="width: 100%; padding: 10px; border: 1px solid #E7E7EC; border-radius: 10px; font-size: 14px; box-sizing: border-box; text-transform: uppercase; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">
-                </div>
-                
-                <div style="margin-bottom: 15px;">
-                    <label style="display: block; margin-bottom: 8px; font-weight: 600; color: #16161A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Тип промокода:*</label>
-                    <select id="new-promo-type" style="width: 100%; padding: 10px; border: 1px solid #E7E7EC; border-radius: 10px; font-size: 14px; box-sizing: border-box; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">
-                        <option value="многоразовый">Многоразовый</option>
-                        <option value="одноразовый">Одноразовый</option>
-                        <option value="персонализированный">Персонализированный</option>
-                        <option value="условный">Условный</option>
-                        <option value="сотрудника">Сотрудника</option>
-                    </select>
-                </div>
-                
-                <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 10px; margin-bottom: 15px;">
-                    <div>
-                        <label style="display: block; margin-bottom: 8px; font-weight: 600; color: #16161A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Скидка:*</label>
-                        <input type="number" id="new-promo-discount" placeholder="10" 
-                            style="width: 100%; padding: 10px; border: 1px solid #E7E7EC; border-radius: 10px; font-size: 14px; box-sizing: border-box; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">
-                    </div>
-                    <div>
-                        <label style="display: block; margin-bottom: 8px; font-weight: 600; color: #16161A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Тип:</label>
-                        <select id="new-promo-discount-type" style="width: 100%; padding: 10px; border: 1px solid #E7E7EC; border-radius: 10px; font-size: 14px; box-sizing: border-box; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">
-                            <option value="процент">%</option>
-                            <option value="сумма">₽</option>
-                        </select>
-                    </div>
-                </div>
-                
-                <div style="margin-bottom: 15px;">
-                    <label style="display: block; margin-bottom: 8px; font-weight: 600; color: #16161A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Минимальная сумма заказа:</label>
-                    <input type="number" id="new-promo-min-amount" placeholder="3000" 
-                        style="width: 100%; padding: 10px; border: 1px solid #E7E7EC; border-radius: 10px; font-size: 14px; box-sizing: border-box; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">
-                </div>
-                
-                <div style="margin-bottom: 15px;">
-                    <label style="display: block; margin-bottom: 8px; font-weight: 600; color: #16161A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Срок действия:</label>
-                    <input type="date" id="new-promo-expiry" 
-                        style="width: 100%; padding: 10px; border: 1px solid #E7E7EC; border-radius: 10px; font-size: 14px; box-sizing: border-box; background: white; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif; color: #16161A;">
-                </div>
-                
-                <div style="margin-bottom: 15px;">
-                    <label style="display: block; margin-bottom: 8px; font-weight: 600; color: #16161A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Максимальное количество использований:</label>
-                    <input type="number" id="new-promo-max-usage" placeholder="100" 
-                        style="width: 100%; padding: 10px; border: 1px solid #E7E7EC; border-radius: 10px; font-size: 14px; box-sizing: border-box; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">
-                </div>
-                
-                <div style="margin-bottom: 15px; display: none;" id="phone-binding-block">
-                    <label style="display: block; margin-bottom: 8px; font-weight: 600; color: #16161A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Привязка к телефонам:</label>
-                    <div id="phone-bindings-list" style="margin-bottom: 10px;"></div>
-                    <div style="display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; align-items: end;">
-                        <div>
-                            <input type="text" id="new-phone-input" placeholder="+7 999 123-45-67"
-                                style="width: 100%; padding: 10px; border: 1px solid #E7E7EC; border-radius: 10px; font-size: 14px; box-sizing: border-box; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">
-                        </div>
-                        <div>
-                            <input type="text" id="new-phone-name-input" placeholder="Имя (опционально)"
-                                style="width: 100%; padding: 10px; border: 1px solid #E7E7EC; border-radius: 10px; font-size: 14px; box-sizing: border-box; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">
-                        </div>
-                        <button type="button" id="add-phone-btn" style="
-                            padding: 10px 15px;
-                            background: #2E9E63;
-                            color: white;
-                            border: none;
-                            border-radius: 10px;
-                            cursor: pointer;
-                            font-size: 14px;
-                            font-weight: 600;
-                            font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
-                            white-space: nowrap;
-                        ">+ Добавить</button>
-                    </div>
-                    <div style="font-size: 12px; color: #9C9CA8; margin-top: 5px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Добавьте телефоны сотрудников, которым разрешено использовать этот промокод</div>
-                </div>
-                
-                <div style="margin-bottom: 20px;">
-                    <label style="display: block; margin-bottom: 8px; font-weight: 600; color: #16161A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Описание:</label>
-                    <textarea id="new-promo-description" placeholder="Описание промокода" rows="3"
-                        style="width: 100%; padding: 10px; border: 1px solid #E7E7EC; border-radius: 10px; font-size: 14px; box-sizing: border-box; resize: vertical; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;"></textarea>
-                </div>
-                
-                <label style="display: flex; align-items: center; gap: 10px; margin-bottom: 15px; cursor: pointer; font-weight: 600; color: #16161A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">
-                    <input type="checkbox" id="new-promo-to-amocrm" checked
-                        style="width: 18px; height: 18px; flex: 0 0 18px; margin: 0; cursor: pointer; accent-color: #E6407A;">
-                    Добавить в поле «Промокод» сделки amoCRM
-                </label>
+    function isNonDiscountPromo(promo) {
+        return !promo || !Number(promo.discount) || Number(promo.discount) <= 0;
+    }
 
-                <button id="add-promo-save-btn" class="pcx-btn pcx-btn--primary" style="width: 100%; height: 46px; margin-bottom: 15px;">${ICONS.save}<span>Сохранить промокод</span></button>
-                
-                <div id="add-promo-result" style="margin-top: 15px; padding: 15px; border-radius: 10px; display: none;"></div>
+    function formatPromoBenefit(promo) {
+        if (!promo) return '';
+        if (isNonDiscountPromo(promo)) return 'Спец. акция';
+        return promo.discountType === 'процент' ? `${promo.discount}%` : `${promo.discount} ₽`;
+    }
 
-                <hr style="border: none; border-top: 1px solid #E7E7EC; margin: 30px 0;">
-
-                <div style="background: #F7F7F9; padding: 20px; border-radius: 10px; border: 1px solid #E7E7EC;">
-                    <h3 style="margin: 0 0 20px 0; font-size: 16px; color: #E6407A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">
-                         Промокод для друзей сотрудников
-                    </h3>
-
-                    <div style="margin-bottom: 15px;">
-                        <label style="display: block; margin-bottom: 8px; font-weight: 600; color: #16161A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Код промокода:</label>
-                        <input type="text" id="friends-promo-code-input" placeholder="ДРУЗЬЯ15"
-                            style="width: 100%; padding: 12px; border: 1px solid #E7E7EC; border-radius: 10px; font-size: 14px; box-sizing: border-box; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">
-                        <div style="font-size: 12px; color: #9C9CA8; margin-top: 5px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Промокод который выдаётся друзьям сотрудников (15% скидка)</div>
-                    </div>
-
-                    <div style="margin-bottom: 15px;">
-                        <label style="display: block; margin-bottom: 8px; font-weight: 600; color: #16161A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Список сотрудников (по одному на строку):</label>
-                        <textarea id="employees-list-input" rows="6" placeholder="Иванов Иван
-Петрова Мария
-Сидоров Алексей"
-                            style="width: 100%; padding: 12px; border: 1px solid #E7E7EC; border-radius: 10px; font-size: 14px; box-sizing: border-box; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif; resize: vertical;"></textarea>
-                    </div>
-
-                    <button id="save-friends-settings-btn" style="
-                        width: 100%;
-                        padding: 12px;
-                        background: #E6407A;
-                        color: white;
-                        border: none;
-                        border-radius: 10px;
-                        cursor: pointer;
-                        font-size: 14px;
-                        font-weight: 600;
-                        font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
-                        box-shadow: 0 4px 15px rgba(255, 105, 180, 0.3);
-                        transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-                    ">Сохранить настройки друзей</button>
-                </div>
-            </div>
-        `;
-
-        // Массив для хранения привязанных телефонов
-        window.promoPhoneBindings = [];
-
-        // Загружаем настройки друзей
-        loadFriendsSettings();
-
-        document.getElementById('new-promo-type').onchange = (e) => {
-            const type = e.target.value;
-            const phoneBlock = document.getElementById('phone-binding-block');
-
-            // Показываем блок телефонов для персонализированных и сотрудников
-            if (type === 'персонализированный' || type === 'сотрудника') {
-                phoneBlock.style.display = 'block';
-            } else {
-                phoneBlock.style.display = 'none';
-            }
-        };
-
-        // Обработчик кнопки добавления телефона
-        document.getElementById('add-phone-btn').onclick = () => {
-            const phoneInput = document.getElementById('new-phone-input');
-            const nameInput = document.getElementById('new-phone-name-input');
-            const phone = phoneInput.value.trim();
-            const name = nameInput.value.trim();
-
-            if (!phone) {
-                showNotification('Введите номер телефона', 'warning');
-                return;
-            }
-
-            // Проверяем что телефон еще не добавлен
-            const cleanPhone = phone.replace(/\D/g, '');
-            const exists = window.promoPhoneBindings.find(b => b.phone.replace(/\D/g, '') === cleanPhone);
-            if (exists) {
-                showNotification('Этот телефон уже добавлен', 'warning');
-                return;
-            }
-
-            window.promoPhoneBindings.push({ phone, name });
-            phoneInput.value = '';
-            nameInput.value = '';
-            renderPhoneBindingsList();
-        };
-
-        // Разрешаем добавление по Enter
-        document.getElementById('new-phone-input').addEventListener('keypress', (e) => {
-            if (e.key === 'Enter') {
-                e.preventDefault();
-                document.getElementById('add-phone-btn').click();
-            }
-        });
-        document.getElementById('new-phone-name-input').addEventListener('keypress', (e) => {
-            if (e.key === 'Enter') {
-                e.preventDefault();
-                document.getElementById('add-phone-btn').click();
-            }
-        });
-
-        document.getElementById('add-promo-save-btn').onclick = addPromoCode;
-
-        // Обработчик кнопки сохранения друзей
-        const saveFriendsBtn = document.getElementById('save-friends-settings-btn');
-        if (saveFriendsBtn) {
-            saveFriendsBtn.onclick = saveFriendsSettings;
+    function formatPromoShortSummary(promo) {
+        if (!promo) return '';
+        const desc = String(promo.description || '').trim();
+        if (isNonDiscountPromo(promo)) {
+            return desc || 'Акция без скидки';
         }
+        const disc = formatPromoBenefit(promo);
+        return desc ? `Скидка ${disc} - ${desc}` : `Скидка ${disc}`;
+    }
+
+    function promoWorksOnSite(promo) {
+        if (!promo || promo.status !== 'активен') return false;
+        if (isNonDiscountPromo(promo)) return false;
+        return ['многоразовый', 'одноразовый', 'персонализированный'].includes(String(promo.type || '').trim());
+    }
+
+    function promoExpiryToYmd(val) {
+        const s = String(val || '').trim();
+        if (!s) return '';
+        if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+        const dt = new Date(s);
+        if (Number.isNaN(dt.getTime())) return '';
+        try {
+            return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Samara' }).format(dt);
+        } catch (e) {
+            return dt.toISOString().slice(0, 10);
+        }
+    }
+
+    function isPromoActiveNow(promo) {
+        if (!promo || promo.status !== 'активен') return false;
+        const ymd = promoExpiryToYmd(promo.expiryDate);
+        if (ymd) {
+            let todayYmd = '';
+            try {
+                todayYmd = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Samara' }).format(new Date());
+            } catch (e) {
+                todayYmd = new Date().toISOString().slice(0, 10);
+            }
+            if (ymd < todayYmd) return false;
+        }
+        if (promo.maxUsages && Number(promo.currentUsages || 0) >= Number(promo.maxUsages)) {
+            return false;
+        }
+        if (promo.type === 'одноразовый' && Number(promo.currentUsages || 0) > 0) {
+            return false;
+        }
+        return true;
+    }
+
+    function findPromoInCache(code) {
+        const key = promoCodeKey(code);
+        if (!key) return null;
+        return promoCodesCache.find(p => promoCodeKey(p.code) === key) || null;
+    }
+
+    function getCheckPromoComboItems() {
+        return [...promoCodesCache].sort((a, b) => {
+            const aAct = isPromoActiveNow(a) ? 0 : 1;
+            const bAct = isPromoActiveNow(b) ? 0 : 1;
+            if (aAct !== bAct) return aAct - bAct;
+            return String(a.code || '').localeCompare(String(b.code || ''), 'ru');
+        });
+    }
+
+    async function openPromoEditorModal(opts = {}) {
+        const isEdit = opts.mode === 'edit' && !!opts.promo;
+        const src = isEdit ? opts.promo : null;
+        let fmt = isEdit && isNonDiscountPromo(src) ? 'action' : 'discount';
+        let typeManuallyChanged = isEdit;
+        let isAutoTypeSwitch = false;
+        const phoneBindings = (!isEdit && Array.isArray(opts.phoneBindings)) ? [...opts.phoneBindings] : [];
+
+        const host = document.getElementById('promo-codes-overlay') || document.body;
+        const overlay = document.createElement('div');
+        overlay.className = 'pcx pcx-vx-modal-overlay pcx-promo-modal-overlay';
+        const modal = document.createElement('div');
+        modal.className = 'pcx-vx-modal pcx-cmp-modal';
+        overlay.appendChild(modal);
+        host.appendChild(overlay);
+
+        const close = () => {
+            pcxClosePopovers();
+            overlay.remove();
+        };
+        overlay.onclick = (e) => { if (e.target === overlay) close(); };
+
+        const initCode = isEdit ? String(src.code || '') : String(opts.prefillCode || '').trim().toUpperCase();
+        const initType = isEdit ? (src.type || 'многоразовый') : 'многоразовый';
+        const initDisc = isEdit && Number(src.discount) > 0 ? String(src.discount) : '';
+        const initDtype = isEdit ? (src.discountType || 'процент') : 'процент';
+        const initMin = isEdit && src.minOrderAmount ? String(src.minOrderAmount) : '';
+        const initExp = isEdit ? promoExpiryToYmd(src.expiryDate) : '';
+        const initMax = isEdit && src.maxUsages ? String(src.maxUsages) : '';
+        const initStatus = isEdit ? (src.status || 'активен') : 'активен';
+        const initDesc = isEdit ? String(src.description || '') : '';
+        const initQuick = isEdit ? !!src.showInQuick : !!opts.showInQuickDefault;
+        const initToAmo = opts.toAmoCRMDefault !== false;
+
+        modal.innerHTML = `
+            <div class="pcx-cmp-modal__head">
+                <h3 class="pcx-vx-modal__title">${isEdit ? `Редактировать промокод ${escHtml(initCode)}` : 'Новый промокод'}</h3>
+                <button type="button" class="pcx-iconbtn" id="pe-close-x" title="Закрыть">${ICONS.close}</button>
+            </div>
+            <div class="pcx-cmp-modal__body pcx-vx">
+                <div class="pcx-cmp-sec">
+                    <div class="pcx-cmp-sec__head">
+                        <h4 class="pcx-cmp-sec__title">Основное</h4>
+                        <div class="pcx-cmp-seg" id="pe-fmt-seg">
+                            <button type="button" class="pcx-vx-pill${fmt === 'discount' ? ' is-active' : ''}" data-pe-fmt="discount">Скидка (% или ₽)</button>
+                            <button type="button" class="pcx-vx-pill${fmt === 'action' ? ' is-active' : ''}" data-pe-fmt="action">Акция без скидки</button>
+                        </div>
+                    </div>
+                    <div class="pcx-vx-form">
+                        <div class="pcx-vx-field pcx-vx-field--wide">
+                            <label>Код промокода *</label>
+                            <input type="text" id="pe-code" placeholder="ВЕСНА15 или БУКЕТ31" value="${escHtml(initCode)}" ${isEdit ? 'disabled' : ''} style="text-transform: uppercase;">
+                        </div>
+                        <div class="pcx-vx-field" id="pe-disc-wrap">
+                            <label>Скидка *</label>
+                            <input type="number" id="pe-disc" placeholder="15" value="${escHtml(initDisc)}">
+                        </div>
+                        <div class="pcx-vx-field" id="pe-dtype-wrap">
+                            <label>Единица</label>
+                            <select id="pe-dtype">
+                                <option value="процент" ${initDtype === 'процент' ? 'selected' : ''}>Процент (%)</option>
+                                <option value="сумма" ${initDtype === 'сумма' ? 'selected' : ''}>Сумма (₽)</option>
+                            </select>
+                        </div>
+                        <div class="pcx-vx-field pcx-vx-field--wide">
+                            <label id="pe-desc-lbl">${fmt === 'action' ? 'Описание акции *' : 'Описание (для менеджеров)'}</label>
+                            <textarea id="pe-desc" rows="2" placeholder="${fmt === 'action' ? 'Например: Увеличение букета на 31%' : 'Условия акции или комментарий'}">${escHtml(initDesc)}</textarea>
+                        </div>
+                    </div>
+                    <div class="pcx-vx-muted" id="pe-site-hint"></div>
+                </div>
+
+                <div class="pcx-cmp-sec">
+                    <h4 class="pcx-cmp-sec__title">Условия и ограничения</h4>
+                    <div class="pcx-vx-form">
+                        <div class="pcx-vx-field">
+                            <label>Тип промокода</label>
+                            <select id="pe-type">
+                                <option value="многоразовый" ${initType === 'многоразовый' ? 'selected' : ''}>Многоразовый</option>
+                                <option value="одноразовый" ${initType === 'одноразовый' ? 'selected' : ''}>Одноразовый</option>
+                                <option value="персонализированный" ${initType === 'персонализированный' ? 'selected' : ''}>Персонализированный</option>
+                                <option value="условный" ${initType === 'условный' ? 'selected' : ''}>Условный</option>
+                                <option value="сотрудника" ${initType === 'сотрудника' ? 'selected' : ''}>Сотрудника</option>
+                            </select>
+                        </div>
+                        ${isEdit ? `
+                        <div class="pcx-vx-field">
+                            <label>Статус</label>
+                            <select id="pe-status">
+                                <option value="активен" ${initStatus === 'активен' ? 'selected' : ''}>Активен</option>
+                                <option value="неактивен" ${initStatus === 'неактивен' ? 'selected' : ''}>Неактивен</option>
+                            </select>
+                        </div>` : `
+                        <div class="pcx-vx-field">
+                            <label>Срок действия (необяз.)</label>
+                            <input type="text" id="pe-exp" value="${escHtml(initExp)}">
+                        </div>`}
+                        ${isEdit ? `
+                        <div class="pcx-vx-field">
+                            <label>Срок действия (необяз.)</label>
+                            <input type="text" id="pe-exp" value="${escHtml(initExp)}">
+                        </div>` : ''}
+                        <div class="pcx-vx-field">
+                            <label>Мин. сумма заказа, ₽ (необяз.)</label>
+                            <input type="number" id="pe-min" placeholder="3000" value="${escHtml(initMin)}">
+                        </div>
+                        <div class="pcx-vx-field">
+                            <label>Макс. использований (необяз.)</label>
+                            <input type="number" id="pe-max" placeholder="100" value="${escHtml(initMax)}">
+                        </div>
+                    </div>
+                    <div id="pe-phones-sec" style="display:none; flex-direction:column; gap:8px;">
+                        ${isEdit
+                            ? '<div class="pcx-vx-muted">Привязанные телефоны редактируются в карточке промокода (нажмите на промокод в списке).</div>'
+                            : `
+                            <label style="font-size:12.5px; font-weight:600; color:var(--pcx-text-2);">Привязка к телефонам</label>
+                            <div id="pe-phones-list" class="pcx-promo-phones-list"></div>
+                            <div class="pcx-promo-edit-row">
+                                <input type="text" id="pe-phone-num" placeholder="+7 999 123-45-67">
+                                <input type="text" id="pe-phone-name" placeholder="Имя (опционально)">
+                                <button type="button" class="pcx-btn pcx-btn--secondary pcx-btn--sm" id="pe-phone-add">+ Добавить</button>
+                            </div>`}
+                    </div>
+                </div>
+
+                <div class="pcx-cmp-sec">
+                    <h4 class="pcx-cmp-sec__title">Отображение и amoCRM</h4>
+                    <label class="pcx-vx-check">
+                        <input type="checkbox" id="pe-quick" ${initQuick ? 'checked' : ''}>
+                        Показать в блоке «Активные акции» у менеджеров
+                    </label>
+                    ${isEdit ? '' : `
+                    <label class="pcx-vx-check">
+                        <input type="checkbox" id="pe-to-amo" ${initToAmo ? 'checked' : ''}>
+                        Добавить в поле «Промокод» сделки amoCRM
+                    </label>`}
+                </div>
+
+                <div id="pe-err"></div>
+            </div>
+            <div class="pcx-cmp-modal__foot">
+                <button type="button" class="pcx-btn pcx-btn--secondary" id="pe-cancel">Отмена</button>
+                <button type="button" class="pcx-btn pcx-btn--primary" id="pe-save">${ICONS.save}<span>${isEdit ? 'Сохранить изменения' : 'Сохранить промокод'}</span></button>
+            </div>`;
+
+        document.getElementById('pe-close-x').onclick = close;
+        document.getElementById('pe-cancel').onclick = close;
+        modal.querySelector('.pcx-cmp-modal__body').addEventListener('scroll', pcxClosePopovers);
+
+        const typeEl = document.getElementById('pe-type');
+        const dtypeEl = document.getElementById('pe-dtype');
+        const expEl = document.getElementById('pe-exp');
+        const statusEl = document.getElementById('pe-status');
+
+        pcxEnhanceSelect(typeEl);
+        pcxEnhanceSelect(dtypeEl);
+        pcxEnhanceDateInput(expEl, { placeholder: 'Без срока' });
+        if (statusEl) {
+            pcxEnhanceSelect(statusEl, { dots: { 'активен': '#2E9E63', 'неактивен': '#9C9CA8' } });
+        }
+
+        const syncFormatUI = () => {
+            const isAction = fmt === 'action';
+            modal.querySelectorAll('[data-pe-fmt]').forEach(b => b.classList.toggle('is-active', b.dataset.peFmt === fmt));
+            document.getElementById('pe-disc-wrap').style.display = isAction ? 'none' : 'flex';
+            document.getElementById('pe-dtype-wrap').style.display = isAction ? 'none' : 'flex';
+            const descLbl = document.getElementById('pe-desc-lbl');
+            const descEl = document.getElementById('pe-desc');
+            descLbl.textContent = isAction ? 'Описание акции *' : 'Описание (для менеджеров)';
+            descEl.placeholder = isAction ? 'Например: Увеличение букета на 31%' : 'Условия акции или комментарий';
+
+            const siteHint = document.getElementById('pe-site-hint');
+            if (isAction) {
+                siteHint.textContent = 'Акция без денежной скидки: сохраняется в базе и в amoCRM для менеджеров, на сайт не отправляется.';
+            } else {
+                const t = typeEl.value;
+                const onSite = ['многоразовый', 'одноразовый', 'персонализированный'].includes(t);
+                siteHint.textContent = onSite
+                    ? 'Промокод со скидкой: будет работать и на сайте ship-shop.ru, и у менеджеров в amoCRM.'
+                    : `Тип «${t}» работает только у менеджеров в amoCRM и не действует при вводе на сайте.`;
+            }
+        };
+
+        const syncPhonesUI = () => {
+            const show = typeEl.value === 'персонализированный' || typeEl.value === 'сотрудника';
+            document.getElementById('pe-phones-sec').style.display = show ? 'flex' : 'none';
+        };
+
+        const drawPhones = () => {
+            const listEl = document.getElementById('pe-phones-list');
+            if (!listEl) return;
+            if (phoneBindings.length === 0) {
+                listEl.innerHTML = '<div class="pcx-vx-muted">Телефоны не добавлены</div>';
+                return;
+            }
+            listEl.innerHTML = phoneBindings.map((b, idx) => `
+                <div class="pcx-promo-phone-row">
+                    <div><strong>${escHtml(b.phone)}</strong>${b.name ? `<span class="pcx-vx-muted"> - ${escHtml(b.name)}</span>` : ''}</div>
+                    <button type="button" class="pcx-btn pcx-btn--danger pcx-btn--xs" data-pe-rm-phone="${idx}">Удалить</button>
+                </div>`).join('');
+            listEl.querySelectorAll('[data-pe-rm-phone]').forEach(btn => {
+                btn.onclick = () => {
+                    phoneBindings.splice(Number(btn.dataset.peRmPhone), 1);
+                    drawPhones();
+                };
+            });
+        };
+
+        if (!isEdit) {
+            drawPhones();
+            const addPhoneBtn = document.getElementById('pe-phone-add');
+            const phoneNumEl = document.getElementById('pe-phone-num');
+            const phoneNameEl = document.getElementById('pe-phone-name');
+            const addPhone = () => {
+                const phone = phoneNumEl.value.trim();
+                const name = phoneNameEl.value.trim();
+                if (!phone) {
+                    showNotification('Введите номер телефона', 'warning');
+                    return;
+                }
+                const clean = phone.replace(/\D/g, '');
+                if (phoneBindings.some(b => b.phone.replace(/\D/g, '') === clean)) {
+                    showNotification('Этот телефон уже добавлен', 'warning');
+                    return;
+                }
+                phoneBindings.push({ phone, name });
+                phoneNumEl.value = '';
+                phoneNameEl.value = '';
+                drawPhones();
+            };
+            addPhoneBtn.onclick = addPhone;
+            [phoneNumEl, phoneNameEl].forEach(el => el.addEventListener('keypress', (e) => {
+                if (e.key === 'Enter') { e.preventDefault(); addPhone(); }
+            }));
+        }
+
+        modal.querySelectorAll('[data-pe-fmt]').forEach(btn => {
+            btn.onclick = () => {
+                fmt = btn.dataset.peFmt;
+                if (!isEdit && !typeManuallyChanged) {
+                    isAutoTypeSwitch = true;
+                    typeEl.value = fmt === 'action' ? 'условный' : 'многоразовый';
+                    typeEl.dispatchEvent(new Event('change', { bubbles: true }));
+                    isAutoTypeSwitch = false;
+                }
+                syncFormatUI();
+                syncPhonesUI();
+            };
+        });
+
+        typeEl.addEventListener('change', () => {
+            if (!isAutoTypeSwitch) typeManuallyChanged = true;
+            syncFormatUI();
+            syncPhonesUI();
+        });
+
+        syncFormatUI();
+        syncPhonesUI();
+
+        document.getElementById('pe-save').onclick = async () => {
+            const errBox = document.getElementById('pe-err');
+            const saveBtn = document.getElementById('pe-save');
+            errBox.innerHTML = '';
+
+            const code = document.getElementById('pe-code').value.trim().toUpperCase();
+            const type = typeEl.value;
+            const discountRaw = document.getElementById('pe-disc').value;
+            const discountVal = fmt === 'action' ? 0 : parseFloat(discountRaw);
+            const discountType = dtypeEl.value;
+            const minAmount = document.getElementById('pe-min').value;
+            const expiryDate = expEl.value.trim();
+            const maxUsage = document.getElementById('pe-max').value;
+            const description = document.getElementById('pe-desc').value.trim();
+            const showInQuick = document.getElementById('pe-quick').checked;
+
+            if (!code) {
+                errBox.innerHTML = vxNote('warn', 'Укажите код промокода');
+                return;
+            }
+            if (fmt === 'discount' && (isNaN(discountVal) || discountVal <= 0)) {
+                errBox.innerHTML = vxNote('warn', 'Укажите размер скидки больше 0');
+                return;
+            }
+            if (fmt === 'action' && !description) {
+                errBox.innerHTML = vxNote('warn', 'Опишите суть акции для менеджеров (например: Увеличение букета на 31%)');
+                return;
+            }
+
+            const toAmoCRM = !isEdit && !!document.getElementById('pe-to-amo')?.checked;
+            const payload = {
+                action: isEdit ? 'update' : 'add',
+                code,
+                type,
+                discount: discountVal,
+                discountType,
+                minOrderAmount: minAmount ? parseFloat(minAmount) : '',
+                expiryDate,
+                maxUsages: maxUsage ? parseInt(maxUsage, 10) : '',
+                status: isEdit && statusEl ? statusEl.value : 'активен',
+                description,
+                showInQuick
+            };
+            if (!isEdit && phoneBindings.length > 0) {
+                payload.phoneBindings = phoneBindings;
+            }
+
+            saveBtn.disabled = true;
+            try {
+                const response = await makeGoogleScriptRequest('POST', payload);
+                if (!response.success) {
+                    const reason = response.error === 'Promo code already exists'
+                        ? `промокод ${code} уже есть в базе`
+                        : (response.error || 'не удалось сохранить промокод');
+                    errBox.innerHTML = vxNote('err', escHtml(reason));
+                    return;
+                }
+
+                let amoNote = '';
+                if (toAmoCRM) {
+                    try {
+                        await addPromoCodeToAmoCRM(code);
+                        amoNote = ' и добавлен в поле amoCRM';
+                    } catch (amoErr) {
+                        if (/уже существует/i.test(amoErr.message)) {
+                            amoNote = ' (в поле amoCRM уже был)';
+                        } else {
+                            showNotification(`Промокод сохранён, но не добавился в amoCRM: ${amoErr.message}`, 'warning');
+                        }
+                    }
+                }
+
+                const savedPromo = response.promoCode || {
+                    code, type, discount: discountVal, discountType,
+                    minOrderAmount: payload.minOrderAmount, expiryDate,
+                    maxUsages: payload.maxUsages, status: payload.status,
+                    description, showInQuick
+                };
+
+                const idx = promoCodesCache.findIndex(p => promoCodeKey(p.code) === promoCodeKey(code));
+                if (idx >= 0) {
+                    promoCodesCache[idx] = savedPromo;
+                } else {
+                    promoCodesCache.push(savedPromo);
+                }
+                cachePromoCodes(promoCodesCache);
+                updateStatistics();
+                cmpQuickCache = null;
+
+                await syncWithGoogleSheet(true, true).catch(() => {});
+                showNotification(isEdit ? `Промокод ${code} обновлён` : `Промокод ${code} сохранён${amoNote}`, 'success');
+                close();
+                if (opts.onSaved) await opts.onSaved(findPromoInCache(code) || savedPromo);
+            } catch (error) {
+                errBox.innerHTML = vxNote('err', escHtml(error.message));
+            } finally {
+                if (saveBtn.isConnected) saveBtn.disabled = false;
+            }
+        };
     }
 
     // Загрузка настроек друзей в форму
@@ -1436,50 +1687,6 @@
         }
     }
 
-    // Функция для отображения списка добавленных телефонов
-    function renderPhoneBindingsList() {
-        const container = document.getElementById('phone-bindings-list');
-        if (!container) return;
-
-        if (!window.promoPhoneBindings || window.promoPhoneBindings.length === 0) {
-            container.innerHTML = '<div style="color: #9C9CA8; font-size: 13px; padding: 10px; text-align: center; font-family: Manrope, -apple-system, sans-serif;">Телефоны не добавлены</div>';
-            return;
-        }
-
-        container.innerHTML = window.promoPhoneBindings.map((binding, index) => `
-            <div style="display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: #FAFAFB; border-radius: 10px; margin-bottom: 6px; border: 1px solid #E7E7EC;">
-                <div style="flex: 1; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">
-                    <span style="font-weight: 600; color: #16161A;">${binding.phone}</span>
-                    ${binding.name ? `<span style="color: #6E6E7A; margin-left: 8px;">- ${binding.name}</span>` : ''}
-                </div>
-                <button type="button" class="remove-phone-btn" data-index="${index}" style="
-                    background: #D64545;
-                    color: white;
-                    border: none;
-                    border-radius: 50%;
-                    width: 24px;
-                    height: 24px;
-                    cursor: pointer;
-                    font-size: 14px;
-                    font-weight: 600;
-                    line-height: 1;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                ">×</button>
-            </div>
-        `).join('');
-
-        // Добавляем обработчики удаления
-        container.querySelectorAll('.remove-phone-btn').forEach(btn => {
-            btn.onclick = () => {
-                const index = parseInt(btn.dataset.index);
-                window.promoPhoneBindings.splice(index, 1);
-                renderPhoneBindingsList();
-            };
-        });
-    }
-
     /**
      * Парсит поле phoneBinding - поддерживает как старый формат (строка), так и новый (JSON)
      * @param {string|Array} phoneBinding - значение из API
@@ -1533,8 +1740,10 @@
         }
 
         const phoneBindings = promo.phoneBindings || parsePhoneBindings(promo.phoneBinding);
-        const discountText = promo.discountType === 'процент' ? `${promo.discount}%` : `${promo.discount} ₽`;
-        const statusColor = promo.status === 'активен' ? '#2E9E63' : '#9C9CA8';
+        const discountText = formatPromoBenefit(promo);
+        const nonDiscount = isNonDiscountPromo(promo);
+        const onSite = promoWorksOnSite(promo);
+        const expiryYmd = promoExpiryToYmd(promo.expiryDate);
         const totalUsages = phoneBindings.reduce((sum, b) => sum + (b.usages ? b.usages.length : 0), 0);
 
         const overlay = document.createElement('div');
@@ -1624,48 +1833,70 @@
 
         modal.innerHTML = `
             <div style="background: #E6407A; padding: 20px; color: white;">
-                <div style="display: flex; justify-content: space-between; align-items: start;">
+                <div style="display: flex; justify-content: space-between; align-items: start; gap: 12px;">
                     <div>
-                        <div style="font-size: 24px; font-weight: 600; font-family: Manrope, -apple-system, sans-serif; margin-bottom: 5px;">${promo.code}</div>
-                        <div style="font-size: 14px; opacity: 0.9; font-family: Manrope, -apple-system, sans-serif;">
-                            <span style="background: rgba(255,255,255,0.2); padding: 2px 10px; border-radius: 4px; margin-right: 8px;">${promo.type}</span>
-                            <span style="font-weight: 600;">${promo.status}</span>
+                        <div style="font-size: 24px; font-weight: 600; font-family: Manrope, -apple-system, sans-serif; margin-bottom: 5px;">${escHtml(promo.code)}</div>
+                        <div style="font-size: 13px; opacity: 0.95; font-family: Manrope, -apple-system, sans-serif; display: flex; flex-wrap: wrap; align-items: center; gap: 6px;">
+                            <span style="background: rgba(255,255,255,0.2); padding: 2px 10px; border-radius: 4px;">${escHtml(promo.type)}</span>
+                            <span style="font-weight: 600;">${escHtml(promo.status)}</span>
+                            <span style="background: rgba(255,255,255,0.2); padding: 2px 8px; border-radius: 4px;">${onSite ? 'Работает на сайте' : 'Только в amoCRM'}</span>
+                            ${promo.showInQuick ? '<span style="background: rgba(255,255,255,0.2); padding: 2px 8px; border-radius: 4px;">В быстрых акциях</span>' : ''}
                         </div>
                     </div>
-                    <button id="close-promo-details-btn" style="
-                        background: rgba(255,255,255,0.2);
-                        color: white;
-                        border: none;
-                        border-radius: 50%;
-                        width: 36px;
-                        height: 36px;
-                        cursor: pointer;
-                        font-size: 20px;
-                        display: flex;
-                        align-items: center;
-                        justify-content: center;
-                    ">×</button>
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <button id="edit-promo-details-btn" style="
+                            background: rgba(255,255,255,0.22);
+                            color: white;
+                            border: none;
+                            border-radius: 10px;
+                            padding: 8px 14px;
+                            cursor: pointer;
+                            font-size: 13px;
+                            font-weight: 600;
+                        ">Редактировать</button>
+                        <button id="close-promo-details-btn" style="
+                            background: rgba(255,255,255,0.2);
+                            color: white;
+                            border: none;
+                            border-radius: 50%;
+                            width: 36px;
+                            height: 36px;
+                            cursor: pointer;
+                            font-size: 20px;
+                            display: flex;
+                            align-items: center;
+                            justify-content: center;
+                        ">×</button>
+                    </div>
                 </div>
             </div>
             <div style="padding: 20px; overflow-y: auto; flex: 1;">
-                <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; margin-bottom: 20px;">
+                <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; margin-bottom: 16px;">
                     <div style="text-align: center; background: #FAFAFB; padding: 15px; border-radius: 10px;">
-                        <div style="font-size: 24px; font-weight: 600; color: #E6407A; font-family: Manrope, -apple-system, sans-serif;">${discountText}</div>
-                        <div style="font-size: 12px; color: #9C9CA8; font-family: Manrope, -apple-system, sans-serif;">Скидка</div>
+                        <div style="font-size: ${nonDiscount ? '18px' : '24px'}; font-weight: 600; color: #E6407A; font-family: Manrope, -apple-system, sans-serif;">${escHtml(discountText)}</div>
+                        <div style="font-size: 12px; color: #9C9CA8; font-family: Manrope, -apple-system, sans-serif;">${nonDiscount ? 'Формат' : 'Скидка'}</div>
                     </div>
                     <div style="text-align: center; background: #FAFAFB; padding: 15px; border-radius: 10px;">
                         <div style="font-size: 24px; font-weight: 600; color: #E6407A; font-family: Manrope, -apple-system, sans-serif;">${phoneBindings.length}</div>
                         <div style="font-size: 12px; color: #9C9CA8; font-family: Manrope, -apple-system, sans-serif;">Телефонов</div>
                     </div>
                     <div style="text-align: center; background: #FAFAFB; padding: 15px; border-radius: 10px;">
-                        <div style="font-size: 24px; font-weight: 600; color: #E6407A; font-family: Manrope, -apple-system, sans-serif;">${totalUsages}</div>
+                        <div style="font-size: 24px; font-weight: 600; color: #E6407A; font-family: Manrope, -apple-system, sans-serif;">${promo.currentUsages || totalUsages || 0}</div>
                         <div style="font-size: 12px; color: #9C9CA8; font-family: Manrope, -apple-system, sans-serif;">Использований</div>
                     </div>
                 </div>
 
+                ${(expiryYmd || promo.minOrderAmount || promo.maxUsages) ? `
+                    <div style="display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; font-size: 12.5px; color: #6E6E7A;">
+                        ${expiryYmd ? `<span>Срок: <strong>до ${escHtml(formatDate(expiryYmd))}</strong></span>` : ''}
+                        ${promo.minOrderAmount ? `<span>Мин. сумма: <strong>${escHtml(String(promo.minOrderAmount))} ₽</strong></span>` : ''}
+                        ${promo.maxUsages ? `<span>Лимит: <strong>${promo.currentUsages || 0} из ${promo.maxUsages}</strong></span>` : ''}
+                    </div>
+                ` : ''}
+
                 ${promo.description ? `
-                    <div style="background: #F1F1F4; padding: 12px; border-radius: 10px; margin-bottom: 20px; font-size: 13px; color: #6E6E7A; font-family: Manrope, -apple-system, sans-serif;">
-                        ${promo.description}
+                    <div style="background: ${nonDiscount ? '#FDEFF4' : '#F1F1F4'}; padding: 12px; border-radius: 10px; margin-bottom: 20px; font-size: 13.5px; font-weight: ${nonDiscount ? '600' : '500'}; color: ${nonDiscount ? '#16161A' : '#6E6E7A'}; font-family: Manrope, -apple-system, sans-serif;">
+                        ${escHtml(promo.description)}
                     </div>
                 ` : ''}
 
@@ -1736,6 +1967,17 @@
 
         // Обработчики
         document.getElementById('close-promo-details-btn').onclick = () => overlay.remove();
+        document.getElementById('edit-promo-details-btn').onclick = () => {
+            overlay.remove();
+            openPromoEditorModal({
+                mode: 'edit',
+                promo,
+                onSaved: (updated) => {
+                    rerenderPromoLists();
+                    if (updated) showPromoDetailsModal(updated);
+                }
+            });
+        };
         overlay.onclick = (e) => {
             if (e.target === overlay) overlay.remove();
         };
@@ -2143,6 +2385,8 @@
         attachBonusRequestsButtonsListeners();
     }
 
+    let promoListSearchQuery = '';
+
     function renderListTab(container) {
         const scrollbarStyles = `
             <style>
@@ -2173,12 +2417,16 @@
         container.innerHTML = scrollbarStyles + `
             <div style="max-width: 900px; margin: 0 auto;">
                 <div style="margin-bottom: 30px;">
-                    <h3 style="margin: 0 0 15px 0; font-size: 18px; color: #16161A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif; display: flex; align-items: center; gap: 10px;">
+                    <h3 style="margin: 0 0 12px 0; font-size: 18px; color: #16161A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
                         <span>База промокодов</span>
-                        <button id="refresh-promo-lists-btn" class="pcx-btn pcx-btn--ghost" style="height: 32px; padding: 0 12px; font-size: 13px; margin-left: auto;">${ICONS.refresh}<span>Обновить</span></button>
-                        <span id="google-promo-count" style="font-size: 16px; background: #E6407A; color: white; padding: 5px 15px; border-radius: 20px;">${promoCodesCache.length}</span>
+                        <span id="google-promo-count" style="font-size: 14px; background: #E6407A; color: white; padding: 3px 12px; border-radius: 20px;">${promoCodesCache.length}</span>
+                        <div style="margin-left: auto; display: flex; align-items: center; gap: 8px;">
+                            <button id="refresh-promo-lists-btn" class="pcx-btn pcx-btn--ghost" style="height: 34px; padding: 0 12px; font-size: 13px;">${ICONS.refresh}<span>Обновить</span></button>
+                            <button id="promo-list-new-btn" class="pcx-btn pcx-btn--primary" style="height: 34px; padding: 0 14px; font-size: 13px;">${ICONS.plus}<span>Новый промокод</span></button>
+                        </div>
                     </h3>
-                    <div id="google-promos-list" style="max-height: 400px; overflow-y: auto; padding-right: 5px;">
+                    <input type="text" id="promo-list-search" class="pcx-promo-search" placeholder="Поиск по коду или описанию..." value="${escHtml(promoListSearchQuery)}">
+                    <div id="google-promos-list" style="max-height: 440px; overflow-y: auto; padding-right: 5px;">
                         ${renderGooglePromosList()}
                     </div>
                 </div>
@@ -2240,6 +2488,16 @@
             await Promise.all([syncWithGoogleSheet(false, true), syncWithAmoCRM(false, true)]);
             btn.disabled = false;
         };
+        document.getElementById('promo-list-new-btn').onclick = () => {
+            openPromoEditorModal({
+                mode: 'create',
+                onSaved: () => rerenderPromoLists()
+            });
+        };
+        document.getElementById('promo-list-search').addEventListener('input', (e) => {
+            promoListSearchQuery = e.target.value;
+            rerenderPromoLists();
+        });
 
         // Загружаем статистику друзей сотрудников
         loadAndRenderFriendsStats();
@@ -2263,13 +2521,25 @@
             return errorBlock || renderEmptyList();
         }
 
+        const q = promoListSearchQuery.trim().toLowerCase();
+        const items = q
+            ? promoCodesCache.filter(p => String(p.code || '').toLowerCase().includes(q) || String(p.description || '').toLowerCase().includes(q))
+            : promoCodesCache;
+
+        if (items.length === 0) {
+            return errorBlock + `<div style="text-align: center; padding: 28px; color: #9C9CA8; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">По запросу «${escHtml(promoListSearchQuery.trim())}» ничего не найдено</div>`;
+        }
+
         // Сравниваем по коду без описания в скобках: вариант поля «ЛЕТО (скидка 10%)» - это код ЛЕТО
         const amoCRMCodesSet = new Set(amoCRMPromoCodes.map(p => promoCodeKey(p.value)));
 
-        return errorBlock + promoCodesCache.map((promo, index) => {
-            const discountText = promo.discountType === 'процент' ? `${promo.discount}%` : `${promo.discount} ₽`;
+        return errorBlock + items.map((promo) => {
+            const nonDiscount = isNonDiscountPromo(promo);
+            const discountText = formatPromoBenefit(promo);
             const statusColor = promo.status === 'активен' ? '#2E9E63' : '#9C9CA8';
-            const expiryText = promo.expiryDate ? `до ${formatDate(promo.expiryDate)}` : 'Без срока';
+            const expiryYmd = promoExpiryToYmd(promo.expiryDate);
+            const expiryText = expiryYmd ? `до ${formatDate(expiryYmd)}` : 'Без срока';
+            const onSite = promoWorksOnSite(promo);
 
             // Парсим привязанные телефоны
             const phoneBindings = promo.phoneBindings || parsePhoneBindings(promo.phoneBinding);
@@ -2282,7 +2552,7 @@
             const missingBadge = !isInAmoCRM ? `
                 <div style="display: flex; align-items: center; gap: 8px; margin-top: 8px; padding: 8px 10px; background: #FCF4E8; border-radius: 10px;">
                     <span style="font-size: 12px; color: #A85F0F; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif; font-weight: 600;">Нет в amoCRM</span>
-                    <button class="add-to-amocrm-btn" data-promo-code="${promo.code}"${isAdding ? ' disabled' : ''} style="
+                    <button class="add-to-amocrm-btn" data-promo-code="${escHtml(promo.code)}"${isAdding ? ' disabled' : ''} style="
                         padding: 4px 10px;
                         background: #E6407A;
                         color: white;
@@ -2299,49 +2569,48 @@
             ` : '';
 
             return `
-                <div class="promo-card" data-promo-index="${index}" style="background: white; border: 2px solid ${isInAmoCRM ? '#F1F1F4' : '#C77A18'}; border-radius: 10px; padding: 15px; margin-bottom: 10px; transition: all 0.2s; position: relative; cursor: pointer;"
-                     onmouseover="this.style.borderColor='#E6407A'; this.style.boxShadow='0 4px 12px rgba(255, 184, 209, 0.3)'"
-                     onmouseout="this.style.borderColor='${isInAmoCRM ? '#F1F1F4' : '#C77A18'}'; this.style.boxShadow='none'">
-                    <button class="delete-google-promo-btn" data-promo-code="${promo.code}" style="
-                        position: absolute;
-                        top: 10px;
-                        right: 10px;
-                        background: #D64545;
-                        color: white;
-                        border: none;
-                        border-radius: 50%;
-                        width: 28px;
-                        height: 28px;
-                        cursor: pointer;
-                        font-size: 16px;
-                        display: flex;
-                        align-items: center;
-                        justify-content: center;
-                        transition: all 0.2s;
-                        font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
-                        font-weight: 600;
-                        line-height: 1;
-                        padding: 0;
-                        z-index: 10;
-                    ">×</button>
-                    <div style="display: flex; justify-content: space-between; align-items: start; margin-bottom: 10px; padding-right: 30px;">
+                <div class="promo-card" data-promo-code="${escHtml(promo.code)}" style="background: white; border: 2px solid ${isInAmoCRM ? '#F1F1F4' : '#C77A18'}; border-radius: 10px; padding: 15px; margin-bottom: 10px; transition: all 0.2s; position: relative; cursor: pointer;">
+                    <div style="position: absolute; top: 10px; right: 10px; display: flex; align-items: center; gap: 6px; z-index: 10;">
+                        <button type="button" class="edit-google-promo-btn pcx-btn pcx-btn--ghost pcx-btn--xs" data-promo-code="${escHtml(promo.code)}">Изменить</button>
+                        <button type="button" class="delete-google-promo-btn" data-promo-code="${escHtml(promo.code)}" title="Удалить промокод" style="
+                            background: #D64545;
+                            color: white;
+                            border: none;
+                            border-radius: 50%;
+                            width: 28px;
+                            height: 28px;
+                            cursor: pointer;
+                            font-size: 16px;
+                            display: flex;
+                            align-items: center;
+                            justify-content: center;
+                            font-weight: 600;
+                            line-height: 1;
+                            padding: 0;
+                        ">×</button>
+                    </div>
+                    <div style="display: flex; justify-content: space-between; align-items: start; margin-bottom: 10px; padding-right: 120px; gap: 12px;">
                         <div>
-                            <div style="font-size: 18px; font-weight: 600; color: #E6407A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif; margin-bottom: 5px;">${promo.code}</div>
-                            <div style="font-size: 12px; color: #6E6E7A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">
-                                <span style="display: inline-block; padding: 2px 8px; background: #F1F1F4; border-radius: 4px; margin-right: 5px;">${promo.type}</span>
-                                <span style="color: ${statusColor}; font-weight: 600;">${promo.status}</span>
-                                ${isInAmoCRM ? '<span style="display: inline-block; padding: 2px 8px; background: #EAF6F0; color: #237A4C; border-radius: 4px; margin-left: 5px; font-size: 10px;">amoCRM</span>': ''}
+                            <div style="font-size: 18px; font-weight: 600; color: #E6407A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif; margin-bottom: 5px;">${escHtml(promo.code)}</div>
+                            <div style="font-size: 12px; color: #6E6E7A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif; display: flex; flex-wrap: wrap; align-items: center; gap: 5px;">
+                                <span style="display: inline-block; padding: 2px 8px; background: #F1F1F4; border-radius: 4px;">${escHtml(promo.type)}</span>
+                                <span style="color: ${statusColor}; font-weight: 600;">${escHtml(promo.status)}</span>
+                                <span style="display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 600; ${onSite ? 'background: #EAF6F0; color: #237A4C;' : 'background: #F1F1F4; color: #6E6E7A;'}">${onSite ? 'На сайте' : 'Только amoCRM'}</span>
+                                ${promo.showInQuick ? '<span style="display: inline-block; padding: 2px 8px; background: #FDEFF4; color: #E6407A; border-radius: 4px; font-size: 11px; font-weight: 600;">В быстрых акциях</span>' : ''}
+                                ${isInAmoCRM ? '<span style="display: inline-block; padding: 2px 8px; background: #EAF6F0; color: #237A4C; border-radius: 4px; font-size: 11px;">amoCRM</span>' : ''}
                             </div>
                         </div>
-                        <div style="text-align: right;">
-                            <div style="font-size: 20px; font-weight: 600; color: #E6407A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">${discountText}</div>
-                            <div style="font-size: 11px; color: #9C9CA8; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">${expiryText}</div>
+                        <div style="text-align: right; flex: 0 0 auto;">
+                            ${nonDiscount
+                                ? `<div style="display: inline-block; padding: 4px 10px; border-radius: 999px; background: #FDEFF4; color: #E6407A; font-size: 13px; font-weight: 700;">Спец. акция</div>`
+                                : `<div style="font-size: 20px; font-weight: 600; color: #E6407A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">${escHtml(discountText)}</div>`}
+                            <div style="font-size: 11px; color: #9C9CA8; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif; margin-top: 3px;">${escHtml(expiryText)}</div>
                         </div>
                     </div>
-                    ${promo.minOrderAmount ? `<div style="font-size: 12px; color: #6E6E7A; margin-top: 8px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Мин. сумма: ${promo.minOrderAmount} ₽</div>`: ''}
-                    ${promo.maxUsages ? `<div style="font-size: 12px; color: #6E6E7A; margin-top: 5px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Использовано: ${promo.currentUsages || 0} из ${promo.maxUsages}</div>`: ''}
-                    ${phonesCount >0 ? `<div style="font-size: 12px; color: #6E6E7A; margin-top: 5px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Привязано телефонов: <strong>${phonesCount}</strong>${totalUsages >0 ? `(использований: ${totalUsages})`: ''}</div>`: ''}
-                    ${promo.description ? `<div style="font-size: 12px; color: #6E6E7A; margin-top: 10px; padding-top: 10px; border-top: 1px solid #F1F1F4; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">${promo.description}</div>` : ''}
+                    ${promo.minOrderAmount ? `<div style="font-size: 12px; color: #6E6E7A; margin-top: 6px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Мин. сумма: ${escHtml(String(promo.minOrderAmount))} ₽</div>` : ''}
+                    ${promo.maxUsages ? `<div style="font-size: 12px; color: #6E6E7A; margin-top: 4px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Использовано: ${promo.currentUsages || 0} из ${promo.maxUsages}</div>` : ''}
+                    ${phonesCount > 0 ? `<div style="font-size: 12px; color: #6E6E7A; margin-top: 4px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Привязано телефонов: <strong>${phonesCount}</strong>${totalUsages > 0 ? ` (использований: ${totalUsages})` : ''}</div>` : ''}
+                    ${promo.description ? `<div style="font-size: 13px; color: ${nonDiscount ? '#16161A' : '#52525E'}; font-weight: ${nonDiscount ? '600' : '500'}; margin-top: 10px; padding: ${nonDiscount ? '9px 11px' : '10px 0 0 0'}; ${nonDiscount ? 'background: #F7F7F9; border-radius: 8px;' : 'border-top: 1px solid #F1F1F4;'} font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">${escHtml(promo.description)}</div>` : ''}
                     ${missingBadge}
                     <div style="font-size: 11px; color: #9C9CA8; margin-top: 8px; text-align: center; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Нажмите для просмотра деталей</div>
                 </div>
@@ -2602,17 +2871,31 @@
         });
 
         // Обработчик клика на карточки промокодов для открытия деталей
-        const promoCards = document.querySelectorAll('.promo-card[data-promo-index]');
-        promoCards.forEach(card => {
+        document.querySelectorAll('.promo-card[data-promo-code]').forEach(card => {
             card.addEventListener('click', (e) => {
-                // Игнорируем клик если это кнопка удаления или добавления в amoCRM
                 if (e.target.closest('.delete-google-promo-btn')) return;
+                if (e.target.closest('.edit-google-promo-btn')) return;
                 if (e.target.closest('.add-to-amocrm-btn')) return;
 
-                const index = parseInt(card.getAttribute('data-promo-index'));
-                const promo = promoCodesCache[index];
+                const code = card.getAttribute('data-promo-code');
+                const promo = findPromoInCache(code);
                 if (promo) {
                     showPromoDetailsModal(promo);
+                }
+            });
+        });
+
+        document.querySelectorAll('.edit-google-promo-btn').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const code = btn.getAttribute('data-promo-code');
+                const promo = findPromoInCache(code);
+                if (promo) {
+                    openPromoEditorModal({
+                        mode: 'edit',
+                        promo,
+                        onSaved: () => rerenderPromoLists()
+                    });
                 }
             });
         });
@@ -2644,34 +2927,54 @@
             });
         });
 
-        // «Завести в базе» у варианта поля, которого нет в базе: открываем форму с этим кодом.
+        // «Завести в базе» у варианта поля, которого нет в базе: открываем единую модалку с этим кодом.
         // Галочку amoCRM снимаем - в поле сделки код уже есть.
         document.querySelectorAll('.add-to-base-btn').forEach(btn => {
             btn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 const code = btn.getAttribute('data-promo-code');
-                switchTab('add');
-                const codeInput = document.getElementById('new-promo-code');
-                if (!codeInput) return;
-                codeInput.value = code;
-                document.getElementById('new-promo-to-amocrm').checked = false;
-                showResult(document.getElementById('add-promo-result'),
-                    `Код <strong>${escHtml(code)}</strong> уже есть в поле сделки. Укажите скидку и условия и сохраните - он появится в базе и на сайте.`, 'info');
-                document.getElementById('new-promo-discount').focus();
+                openPromoEditorModal({
+                    mode: 'create',
+                    prefillCode: code,
+                    toAmoCRMDefault: false,
+                    onSaved: () => rerenderPromoLists()
+                });
             });
         });
     }
 
     function renderSettingsTab(container) {
         loadSettings();
-        
+
         container.innerHTML = `
-            <div style="max-width: 600px; margin: 0 auto;">
+            <div style="max-width: 600px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px;">
                 <div id="loyalty-settings-box"></div>
+                <section class="pcx-vx pcx-vx-block">
+                    <h3 class="pcx-vx-block__title">Промокод для друзей сотрудников</h3>
+                    <div class="pcx-vx-field">
+                        <label>Код промокода</label>
+                        <input type="text" id="friends-promo-code-input" placeholder="ДРУЗЬЯ15">
+                        <div class="pcx-vx-muted">Промокод, который выдаётся друзьям сотрудников (скидка 15%).</div>
+                    </div>
+                    <div class="pcx-vx-field">
+                        <label>Список сотрудников (по одному на строку)</label>
+                        <textarea id="employees-list-input" rows="5" placeholder="Иванов Иван
+Петрова Мария
+Сидоров Алексей"></textarea>
+                    </div>
+                    <div class="pcx-vx-row">
+                        <button type="button" id="save-friends-settings-btn" class="pcx-btn pcx-btn--primary">Сохранить настройки друзей</button>
+                    </div>
+                </section>
             </div>
         `;
 
         renderLoyaltySettings(document.getElementById('loyalty-settings-box'));
+        loadFriendsSettings();
+        const saveFriendsBtn = document.getElementById('save-friends-settings-btn');
+        if (saveFriendsBtn) {
+            saveFriendsBtn.onclick = saveFriendsSettings;
+        }
     }
 
     async function checkPromoCode() {
@@ -2690,41 +2993,54 @@
         try {
             await syncWithGoogleSheet(true);
             
-            const promo = promoCodesCache.find(p => p.code.toUpperCase() === code);
+            const promo = findPromoInCache(code);
 
             if (!promo) {
-                showResult(resultDiv, `Промокод "${code}" не найден`, 'error');
+                const inAmo = amoCRMPromoCodes.find(p => promoCodeKey(p.value) === promoCodeKey(code));
+                if (inAmo) {
+                    showResult(resultDiv, `Промокод «${escHtml(code)}» есть в поле сделки amoCRM, но не заведён в базе (условия и скидка не заданы). Откройте вкладку «Промокоды» и нажмите «Завести в базе».`, 'warning');
+                } else {
+                    showResult(resultDiv, `Промокод «${escHtml(code)}» не найден`, 'error');
+                }
                 return;
             }
 
             const validation = validatePromoCode(promo, phone, orderAmount);
 
             if (validation.valid) {
-                const discountText = promo.discountType === 'процент' 
-                    ? `${promo.discount}%` 
-                    : `${promo.discount} ₽`;
-                
-                let detailsHtml = `
-                    <div style="font-size: 16px; font-weight: 600; margin-bottom: 15px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif; color: #E6407A;">Промокод активен!</div>
-                    <div style="margin-bottom: 10px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;"><strong>Скидка:</strong> ${discountText}</div>
-                    <div style="margin-bottom: 10px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;"><strong>Тип:</strong> ${promo.type}</div>
-                `;
+                const nonDiscount = isNonDiscountPromo(promo);
+                const discountText = formatPromoBenefit(promo);
+                const expiryYmd = promoExpiryToYmd(promo.expiryDate);
+
+                let detailsHtml = nonDiscount
+                    ? `
+                        <div style="font-size: 16px; font-weight: 700; margin-bottom: 10px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif; color: #E6407A;">Акция активна!</div>
+                        <div class="pcx-promo-desc-box" style="margin-bottom: 12px;">${escHtml(promo.description || 'Акция без денежной скидки')}</div>
+                        <div style="margin-bottom: 8px; font-size: 13px; color: #6E6E7A;"><strong>Где работает:</strong> Только в amoCRM (на сайте не действует)</div>
+                        <div style="margin-bottom: 8px; font-size: 13px;"><strong>Тип:</strong> ${escHtml(promo.type)}</div>
+                    `
+                    : `
+                        <div style="font-size: 16px; font-weight: 700; margin-bottom: 12px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif; color: #E6407A;">Промокод активен!</div>
+                        <div style="margin-bottom: 8px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;"><strong>Скидка:</strong> ${escHtml(discountText)}</div>
+                        <div style="margin-bottom: 8px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;"><strong>Тип:</strong> ${escHtml(promo.type)}</div>
+                        <div style="margin-bottom: 8px; font-size: 13px; color: #6E6E7A;"><strong>Где работает:</strong> ${promoWorksOnSite(promo) ? 'На сайте и в amoCRM' : 'Только в amoCRM'}</div>
+                    `;
 
                 if (promo.minOrderAmount) {
-                    detailsHtml += `<div style="margin-bottom: 10px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;"><strong>Минимальная сумма заказа:</strong> ${promo.minOrderAmount} ₽</div>`;
+                    detailsHtml += `<div style="margin-bottom: 8px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;"><strong>Минимальная сумма заказа:</strong> ${escHtml(String(promo.minOrderAmount))} ₽</div>`;
                 }
 
-                if (promo.expiryDate) {
-                    detailsHtml += `<div style="margin-bottom: 10px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;"><strong>Срок действия:</strong> до ${formatDate(promo.expiryDate)}</div>`;
+                if (expiryYmd) {
+                    detailsHtml += `<div style="margin-bottom: 8px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;"><strong>Срок действия:</strong> до ${escHtml(formatDate(expiryYmd))}</div>`;
                 }
 
                 if (promo.maxUsages) {
                     const remaining = promo.maxUsages - (promo.currentUsages || 0);
-                    detailsHtml += `<div style="margin-bottom: 10px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;"><strong>Осталось использований:</strong> ${remaining} из ${promo.maxUsages}</div>`;
+                    detailsHtml += `<div style="margin-bottom: 8px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;"><strong>Осталось использований:</strong> ${remaining} из ${promo.maxUsages}</div>`;
                 }
 
-                if (promo.description) {
-                    detailsHtml += `<div style="margin-top: 15px; padding: 10px; background: #FAFAFB; border-radius: 4px; font-size: 13px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">${promo.description}</div>`;
+                if (!nonDiscount && promo.description) {
+                    detailsHtml += `<div style="margin-top: 12px; padding: 10px; background: #FAFAFB; border-radius: 8px; font-size: 13px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">${escHtml(promo.description)}</div>`;
                 }
 
                 detailsHtml += `
@@ -2885,112 +3201,6 @@
             console.error('Ошибка применения промокода:', error);
             showNotification(`Ошибка: ${error.message}`, 'error');
         }
-    }
-
-    // Одна кнопка вместо двух (с 3.8.0). Порядок важен: сначала база (там скидка, срок, лимит,
-    // оттуда код уходит на сайт), потом вариант в поле сделки. Раньше кнопка amoCRM, нажатая
-    // первой, заводила код в базе со скидкой 0, и следующий add отвечал «already exists».
-    async function addPromoCode() {
-        const resultDiv = document.getElementById('add-promo-result');
-        const saveBtn = document.getElementById('add-promo-save-btn');
-
-        const code = document.getElementById('new-promo-code').value.trim().toUpperCase();
-        const type = document.getElementById('new-promo-type').value;
-        const discount = document.getElementById('new-promo-discount').value;
-        const discountType = document.getElementById('new-promo-discount-type').value;
-        const minAmount = document.getElementById('new-promo-min-amount').value;
-        const expiry = document.getElementById('new-promo-expiry').value;
-        const maxUsage = document.getElementById('new-promo-max-usage').value;
-        const description = document.getElementById('new-promo-description').value.trim();
-
-        // Получаем список привязанных телефонов
-        const phoneBindings = window.promoPhoneBindings || [];
-
-        if (!code || !discount) {
-            showResult(resultDiv, 'Заполните обязательные поля: Промокод и Скидка', 'warning');
-            return;
-        }
-
-        const toAmoCRM = document.getElementById('new-promo-to-amocrm').checked;
-        const codeHtml = `<strong>${escHtml(code)}</strong>`;
-
-        // Кнопка заблокирована до очистки формы: раньше она освобождалась сразу после ответа
-        // базы, повторный клик слал тот же add, и «уже есть в базе» затирало «сохранён».
-        saveBtn.disabled = true;
-        try {
-            showResult(resultDiv, 'Сохраняю промокод...', 'info');
-            try {
-                const response = await makeGoogleScriptRequest('POST', {
-                    action: 'add',
-                    code: code,
-                    type: type,
-                    discount: parseFloat(discount),
-                    discountType: discountType,
-                    minOrderAmount: minAmount ? parseFloat(minAmount) : '',
-                    expiryDate: expiry,
-                    maxUsages: maxUsage ? parseInt(maxUsage) : '',
-                    status: 'активен',
-                    phoneBindings: phoneBindings.length > 0 ? phoneBindings : undefined,
-                    description: description
-                });
-
-                if (!response.success) {
-                    const reason = response.error === 'Promo code already exists'
-                        ? `промокод ${code} уже есть в базе`
-                        : (response.error || 'не удалось добавить промокод');
-                    showResult(resultDiv, `Ошибка: ${escHtml(reason)}`, 'error');
-                    return;
-                }
-            } catch (error) {
-                console.error('Ошибка добавления промокода:', error);
-                showResult(resultDiv, `Ошибка: ${escHtml(error.message)}`, 'error');
-                return;
-            }
-
-            let amoNote = '';
-            if (toAmoCRM) {
-                showResult(resultDiv, `Промокод ${codeHtml} сохранён. Добавляю его в поле сделки amoCRM...`, 'info');
-                try {
-                    await addPromoCodeToAmoCRM(code);
-                    amoNote = ' и добавлен в поле «Промокод» сделки';
-                } catch (error) {
-                    if (/уже существует/i.test(error.message)) {
-                        amoNote = ', в поле «Промокод» сделки он уже был';
-                    } else {
-                        console.error('Ошибка добавления в amoCRM:', error);
-                        showResult(resultDiv, `Промокод ${codeHtml} сохранён, но в поле сделки amoCRM не добавился: ${escHtml(error.message)}. Добавьте его кнопкой «+ Добавить в amoCRM» во вкладке «Промокоды».`, 'warning');
-                        await syncWithGoogleSheet(true, true);
-                        return;
-                    }
-                }
-            }
-
-            showResult(resultDiv, `Промокод ${codeHtml} сохранён${amoNote}.`, 'success');
-            await syncWithGoogleSheet(true, true);
-            await clearPromoForm();
-        } finally {
-            saveBtn.disabled = false;
-        }
-    }
-
-    function clearPromoForm() {
-        return new Promise(resolve => setTimeout(() => {
-            // Пока ждали, могли уйти с вкладки - тогда формы уже нет
-            if (document.getElementById('new-promo-code')) {
-                document.getElementById('new-promo-code').value = '';
-                document.getElementById('new-promo-discount').value = '';
-                document.getElementById('new-promo-min-amount').value = '';
-                document.getElementById('new-promo-expiry').value = '';
-                document.getElementById('new-promo-max-usage').value = '';
-                document.getElementById('new-promo-description').value = '';
-                document.getElementById('add-promo-result').style.display = 'none';
-
-                // Очищаем список телефонов
-                window.promoPhoneBindings = [];
-                renderPhoneBindingsList();
-            }
-            resolve();
-        }, 2000));
     }
 
     async function addPromoCodeToAmoCRM(code) {
@@ -7306,7 +7516,10 @@
         }
         try {
             const statusParam = isCampAdmin ? 'all' : 'active';
-            const data = await loyaltyRequest('GET', `/api/v1/campaigns?status=${statusParam}`);
+            const [data] = await Promise.all([
+                loyaltyRequest('GET', `/api/v1/campaigns?status=${statusParam}`),
+                (promoCodesCache.length === 0 || forceRefresh) ? syncWithGoogleSheet(true, forceRefresh).catch(() => {}) : Promise.resolve()
+            ]);
             cmpList = data.campaigns || [];
             if (forceRefresh) cmpQuickCache = null;
             if (isCampAdmin && (cmpSubtab === 'manage') && (!cmpAudiences || cmpAudiences.vk_stats_updating || forceRefresh)) {
@@ -7429,6 +7642,8 @@
                 <div class="pcx-vx-muted">${leadId ? `Сделка №${leadId}: нажмите кнопку на нужной акции (или ветке ответа), чтобы поставить промокод в сделку и отправить подборку в открытый чат.` : 'Откройте сделку с чатом, чтобы отправлять подборки клиентам.'}</div>
                 ${active.map(c => {
                     const multi = cmpEffectiveButtons(c).length > 1;
+                    const linkedPromo = c.promo_code ? findPromoInCache(c.promo_code) : null;
+                    const promoSummary = linkedPromo ? formatPromoShortSummary(linkedPromo) : '';
                     return `
                         <div class="pcx-vx-card">
                             <div class="pcx-vx-card__head">
@@ -7436,6 +7651,7 @@
                                     <div class="pcx-vx-action__title">${escHtml(c.title)}</div>
                                     <div class="pcx-vx-row" style="margin-top: 6px;">
                                         ${c.promo_code ? `<span class="pcx-vx-badge pcx-vx-badge--active">Промокод: ${escHtml(c.promo_code)}</span>` : '<span class="pcx-vx-muted">Без промокода</span>'}
+                                        ${promoSummary ? `<span class="pcx-vx-muted">${escHtml(promoSummary)}</span>` : ''}
                                         ${c.valid_until ? `<span class="pcx-vx-muted">до ${escHtml(vxPlanDate(c.valid_until))}</span>` : ''}
                                     </div>
                                 </div>
@@ -7449,29 +7665,85 @@
         cmpBindSendButtons(panel, active);
     }
 
+    async function quickApplyPromoCode(promo) {
+        if (!promo) return;
+        const codeInput = document.getElementById('promo-code-input');
+        const phoneInput = document.getElementById('client-phone-input');
+        const orderInput = document.getElementById('order-amount-input');
+        const phone = (phoneInput ? phoneInput.value.trim() : '') || getContactPhoneFromPage() || '';
+        const orderAmount = orderInput ? (parseFloat(orderInput.value) || 0) : (currentLeadBudget || 0);
+
+        const friendsCode = await GM.getValue('friendsPromoCode', '');
+        if (friendsCode && promoCodeKey(promo.code) === promoCodeKey(friendsCode)) {
+            if (codeInput) {
+                codeInput.value = promo.code;
+                codeInput.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+            await checkPromoCode();
+            return;
+        }
+
+        const validation = validatePromoCode(promo, phone, orderAmount);
+        if (!validation.valid) {
+            if (codeInput) {
+                codeInput.value = promo.code;
+                codeInput.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+            await checkPromoCode();
+            return;
+        }
+
+        let enumItem = findPromoEnumItem(promo.code);
+        if (!enumItem) {
+            await syncWithAmoCRM(true, true).catch(() => {});
+            enumItem = findPromoEnumItem(promo.code);
+        }
+        if (!enumItem) {
+            if (codeInput) codeInput.value = promo.code;
+            showNotification(`Промокод «${promo.code}» не найден в поле amoCRM. Добавьте его во вкладке «Промокоды».`, 'warning');
+            return;
+        }
+
+        await applyPromoCode(promo, phone);
+    }
+
     async function loadQuickCampaignsForCheckTab() {
         const layout = document.getElementById('pcx-check-layout');
         const box = document.getElementById('pcx-check-campaigns');
         if (!layout || !box) return;
         let list = null;
+        const promoSyncPromise = syncWithGoogleSheet(true).catch(() => {});
         if (cmpQuickCache && (Date.now() - cmpQuickCacheTs) < 60000) {
             list = cmpQuickCache;
+            await promoSyncPromise;
         } else {
             try {
                 const { token } = await getLoyaltySettings();
-                if (!token) return;
-                const data = await loyaltyRequest('GET', '/api/v1/campaigns?status=active');
-                list = data.campaigns || [];
-                cmpQuickCache = list;
-                cmpQuickCacheTs = Date.now();
+                if (token) {
+                    const [data] = await Promise.all([
+                        loyaltyRequest('GET', '/api/v1/campaigns?status=active'),
+                        promoSyncPromise
+                    ]);
+                    list = data.campaigns || [];
+                    cmpQuickCache = list;
+                    cmpQuickCacheTs = Date.now();
+                } else {
+                    list = [];
+                    await promoSyncPromise;
+                }
             } catch (e) {
-                return;
+                list = [];
+                await promoSyncPromise;
             }
         }
         if (!layout.isConnected || !box.isConnected) return;
         const today = new Date().toISOString().slice(0, 10);
         const active = (list || []).filter(c => c.status === 'active' && (!c.valid_until || c.valid_until >= today));
-        if (active.length === 0) {
+        const usedCodes = new Set(active.map(c => promoCodeKey(c.promo_code)).filter(Boolean));
+        const quickPromos = promoCodesCache.filter(p => p.showInQuick && isPromoActiveNow(p) && !usedCodes.has(promoCodeKey(p.code)));
+        const totalCount = active.length + quickPromos.length;
+
+        if (totalCount === 0) {
             layout.classList.remove('has-quick');
             box.style.display = 'none';
             box.innerHTML = '';
@@ -7481,12 +7753,14 @@
         box.style.display = '';
         box.innerHTML = `
             <div class="pcx-cmp-quick__head">
-                <h3 class="pcx-cmp-quick__title">Активные акции (${active.length})</h3>
-                <button type="button" class="pcx-cmp-link" data-cmp-quick-all>Все акции</button>
+                <h3 class="pcx-cmp-quick__title">Активные акции (${totalCount})</h3>
+                ${active.length > 0 ? '<button type="button" class="pcx-cmp-link" data-cmp-quick-all>Все рассылки</button>' : ''}
             </div>
             <div class="pcx-cmp-quick__list">
                 ${active.map(c => {
                     const multi = cmpEffectiveButtons(c).length > 1;
+                    const linkedPromo = c.promo_code ? findPromoInCache(c.promo_code) : null;
+                    const promoSummary = linkedPromo ? formatPromoShortSummary(linkedPromo) : '';
                     return `
                         <div class="pcx-cmp-quick__card">
                             <div class="pcx-cmp-quick__top">
@@ -7496,10 +7770,30 @@
                                         ${c.promo_code ? `<span class="pcx-vx-badge pcx-vx-badge--active">Промокод: ${escHtml(c.promo_code)}</span>` : '<span class="pcx-vx-muted">Без промокода</span>'}
                                         ${c.valid_until ? `<span class="pcx-vx-muted">до ${escHtml(vxPlanDate(c.valid_until))}</span>` : ''}
                                     </div>
+                                    ${promoSummary ? `<div class="pcx-cmp-quick__text" style="margin-top: 4px; color: #16161A; font-weight: 600;">${escHtml(promoSummary)}</div>` : ''}
                                 </div>
                                 ${multi ? '' : `<button type="button" class="pcx-btn pcx-btn--primary pcx-btn--sm" data-cmp-quick-send="${c.id}">Отправить в чат${c.promo_code ? ' и код' : ''}</button>`}
                             </div>
                             ${cmpRenderSendBranchesHtml(c, true)}
+                        </div>`;
+                }).join('')}
+                ${quickPromos.map(p => {
+                    const expiryYmd = promoExpiryToYmd(p.expiryDate);
+                    const nonDiscount = isNonDiscountPromo(p);
+                    const summary = formatPromoShortSummary(p);
+                    return `
+                        <div class="pcx-cmp-quick__card">
+                            <div class="pcx-cmp-quick__top">
+                                <div style="min-width: 0;">
+                                    <div class="pcx-cmp-quick__name">${escHtml(summary)}</div>
+                                    <div class="pcx-cmp-quick__meta">
+                                        <span class="pcx-vx-badge pcx-promo-badge-accent">Промокод: ${escHtml(p.code)}</span>
+                                        <span class="pcx-vx-badge ${nonDiscount ? 'pcx-promo-badge-local' : (promoWorksOnSite(p) ? 'pcx-promo-badge-site' : 'pcx-promo-badge-local')}">${nonDiscount ? 'Спец. акция' : formatPromoBenefit(p)}</span>
+                                        ${expiryYmd ? `<span class="pcx-vx-muted">до ${escHtml(formatDate(expiryYmd))}</span>` : ''}
+                                    </div>
+                                </div>
+                                <button type="button" class="pcx-btn pcx-btn--primary pcx-btn--sm" data-pcx-quick-apply="${escHtml(p.code)}">Применить код</button>
+                            </div>
                         </div>`;
                 }).join('')}
             </div>`;
@@ -7507,6 +7801,18 @@
         const allBtn = box.querySelector('[data-cmp-quick-all]');
         if (allBtn) allBtn.onclick = () => switchTab('campaigns');
         cmpBindSendButtons(box, active);
+        box.querySelectorAll('[data-pcx-quick-apply]').forEach(btn => {
+            btn.onclick = async () => {
+                const p = findPromoInCache(btn.dataset.pcxQuickApply);
+                if (!p) return;
+                btn.disabled = true;
+                try {
+                    await quickApplyPromoCode(p);
+                } finally {
+                    if (btn.isConnected) btn.disabled = false;
+                }
+            };
+        });
     }
 
     async function renderCampaignsManagePanel(panel) {
@@ -8446,15 +8752,16 @@
         };
     }
 
-    function pcxEnhanceCombo(inputEl, items) {
+    function pcxEnhanceCombo(inputEl, itemsOrGetter, opts = {}) {
         if (!inputEl || inputEl.dataset.pcxEnhanced === '1') return;
         inputEl.dataset.pcxEnhanced = '1';
 
+        const getItems = typeof itemsOrGetter === 'function' ? itemsOrGetter : () => (itemsOrGetter || []);
         let menu = null;
         const renderOptions = () => {
             if (!menu) return;
             const q = inputEl.value.trim().toLowerCase();
-            const list = (items || []).filter(p => {
+            const list = (getItems() || []).filter(p => {
                 if (!q) return true;
                 return String(p.code || '').toLowerCase().includes(q) || String(p.description || '').toLowerCase().includes(q);
             }).slice(0, 40);
@@ -8463,19 +8770,23 @@
                 menu.innerHTML = `<div class="pcx-vx-muted" style="padding: 8px 10px;">Промокоды не найдены</div>`;
                 return;
             }
-            menu.innerHTML = list.map(p => {
-                const disc = p.discount ? (p.discountType === 'процент' ? `${p.discount}%` : `${p.discount} ₽`) : '';
+            menu.innerHTML = list.map((p, idx) => {
+                const disc = Number(p.discount) > 0
+                    ? `-${p.discountType === 'процент' ? `${p.discount}%` : `${p.discount} ₽`}`
+                    : (!p.amoOnly && p.discount !== undefined ? 'Акция' : '');
                 const desc = p.description ? `<span class="pcx-combo-opt__desc">${escHtml(p.description)}</span>` : '';
-                return `<button type="button" class="pcx-combo-opt" data-combo-val="${escHtml(p.code)}">
+                return `<button type="button" class="pcx-combo-opt" data-combo-idx="${idx}" data-combo-val="${escHtml(p.code)}">
                     <span class="pcx-combo-opt__left"><span class="pcx-combo-opt__code">${escHtml(p.code)}</span>${desc}</span>
-                    ${disc ? `<span class="pcx-combo-opt__disc">-${escHtml(disc)}</span>` : ''}
+                    ${disc ? `<span class="pcx-combo-opt__disc">${escHtml(disc)}</span>` : ''}
                 </button>`;
             }).join('');
             menu.querySelectorAll('[data-combo-val]').forEach(opt => {
                 opt.onclick = () => {
+                    const item = list[Number(opt.dataset.comboIdx)] || null;
                     inputEl.value = opt.dataset.comboVal;
                     pcxClosePopovers();
                     inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+                    if (opts && typeof opts.onSelect === 'function') opts.onSelect(item);
                 };
             });
         };
@@ -8509,21 +8820,24 @@
         if (amoCRMPromoCodes.length === 0) {
             try { await syncWithAmoCRM(true); } catch (e) {}
         }
-        const seenPromoKeys = new Set();
-        const comboPromoItems = [];
-        promoCodesCache.forEach(p => {
-            const k = promoCodeKey(p.code);
-            if (!k || seenPromoKeys.has(k)) return;
-            seenPromoKeys.add(k);
-            comboPromoItems.push(p);
-        });
-        amoCRMPromoCodes.forEach(a => {
-            const parsed = parseAmoCRMPromoCode(a.value);
-            const k = promoCodeKey(parsed.code);
-            if (!k || seenPromoKeys.has(k)) return;
-            seenPromoKeys.add(k);
-            comboPromoItems.push({ code: parsed.code, description: 'только amoCRM' });
-        });
+        const getCampaignComboItems = () => {
+            const seenPromoKeys = new Set();
+            const out = [];
+            promoCodesCache.forEach(p => {
+                const k = promoCodeKey(p.code);
+                if (!k || seenPromoKeys.has(k)) return;
+                seenPromoKeys.add(k);
+                out.push(p);
+            });
+            amoCRMPromoCodes.forEach(a => {
+                const parsed = parseAmoCRMPromoCode(a.value);
+                const k = promoCodeKey(parsed.code);
+                if (!k || seenPromoKeys.has(k)) return;
+                seenPromoKeys.add(k);
+                out.push({ code: parsed.code, description: 'только amoCRM', amoOnly: true });
+            });
+            return out;
+        };
         const isEdit = !!existing;
         const c = existing || {
             title: '', promo_code: '', status: 'active',
@@ -8595,45 +8909,18 @@
                         <h4 class="pcx-cmp-sec__title">Промокод акции</h4>
                         <div class="pcx-cmp-seg" id="cmp-ed-promo-mode">
                             <button type="button" class="pcx-vx-pill${promoMode === 'none' ? ' is-active' : ''}" data-pm="none">Без промокода</button>
-                            <button type="button" class="pcx-vx-pill${promoMode === 'existing' ? ' is-active' : ''}" data-pm="existing">Существующий</button>
-                            <button type="button" class="pcx-vx-pill${promoMode === 'new' ? ' is-active' : ''}" data-pm="new">Создать новый</button>
+                            <button type="button" class="pcx-vx-pill${promoMode === 'existing' ? ' is-active' : ''}" data-pm="existing">Выбрать промокод</button>
                         </div>
                     </div>
-                    <div id="cmp-ed-promo-existing" style="display:${promoMode === 'existing' ? 'block' : 'none'};">
+                    <div id="cmp-ed-promo-existing" style="display:${promoMode === 'existing' ? 'flex' : 'none'}; flex-direction: column; gap: 10px;">
                         <div class="pcx-vx-field">
-                            <label>Выберите или введите промокод из базы или amoCRM</label>
-                            <input type="text" id="cmp-ed-promo-code" placeholder="Начните вводить код..." autocomplete="off" value="${escHtml(c.promo_code)}">
-                        </div>
-                    </div>
-                    <div id="cmp-ed-promo-new" style="display:${promoMode === 'new' ? 'flex' : 'none'}; flex-direction: column; gap: 12px;">
-                        <div class="pcx-vx-field">
-                            <label>Код промокода</label>
-                            <input type="text" id="cmp-np-code" placeholder="ВЕСНА15">
-                        </div>
-                        <div class="pcx-vx-field">
-                            <label class="pcx-vx-check"><input type="checkbox" id="cmp-np-with-discount"> Завести скидку в базе промокодов и на сайте</label>
-                            <div class="pcx-vx-muted" id="cmp-np-hint">Код добавится только в поле «Промокод» сделки amoCRM (для учёта рассылки и аналитики), без скидки на сайте.</div>
-                        </div>
-                        <div id="cmp-np-discount-fields" class="pcx-vx-form" style="display:none;">
-                            <div class="pcx-vx-field"><label>Тип</label>
-                                <select id="cmp-np-type">
-                                    <option value="многоразовый">Многоразовый</option>
-                                    <option value="одноразовый">Одноразовый</option>
-                                    <option value="условный">Условный</option>
-                                </select>
+                            <label>Выберите код из базы или создайте новый</label>
+                            <div class="pcx-promo-edit-row">
+                                <input type="text" id="cmp-ed-promo-code" placeholder="Начните вводить код или описание..." autocomplete="off" value="${escHtml(c.promo_code)}">
+                                <button type="button" class="pcx-btn pcx-btn--secondary" id="cmp-ed-create-promo-btn" style="flex: 0 0 auto; white-space: nowrap;">+ Новый промокод</button>
                             </div>
-                            <div class="pcx-vx-field"><label>Скидка</label><input type="number" id="cmp-np-disc" placeholder="15"></div>
-                            <div class="pcx-vx-field"><label>Единица</label>
-                                <select id="cmp-np-dtype">
-                                    <option value="процент">Процент (%)</option>
-                                    <option value="сумма">Сумма (₽)</option>
-                                </select>
-                            </div>
-                            <div class="pcx-vx-field"><label>Мин. сумма заказа (необяз.)</label><input type="number" id="cmp-np-min" placeholder="3000"></div>
-                            <div class="pcx-vx-field"><label>Срок действия (необяз.)</label><input type="text" id="cmp-np-exp"></div>
-                            <div class="pcx-vx-field"><label>Макс. использований</label><input type="number" id="cmp-np-max" placeholder="100"></div>
-                            <div class="pcx-vx-field pcx-vx-field--wide"><label>Описание</label><input type="text" id="cmp-np-desc" placeholder="Акция для рассылки"></div>
                         </div>
+                        <div id="cmp-ed-promo-preview" class="pcx-promo-preview" style="display:none;"></div>
                     </div>
                 </div>
 
@@ -8702,10 +8989,33 @@
             dots: { active: '#2E9E63', draft: '#9C9CA8', archived: '#D64545' }
         });
         pcxEnhanceDateInput(document.getElementById('cmp-ed-valid'), { placeholder: 'Без ограничения' });
-        pcxEnhanceSelect(document.getElementById('cmp-np-type'));
-        pcxEnhanceSelect(document.getElementById('cmp-np-dtype'));
-        pcxEnhanceDateInput(document.getElementById('cmp-np-exp'), { placeholder: 'Без срока' });
-        pcxEnhanceCombo(document.getElementById('cmp-ed-promo-code'), comboPromoItems);
+        const cmpPromoInput = document.getElementById('cmp-ed-promo-code');
+        const cmpPromoPreview = document.getElementById('cmp-ed-promo-preview');
+        const cmpPromoBox = document.getElementById('cmp-ed-promo-existing');
+        const syncCampaignPromoPreview = () => {
+            if (!cmpPromoPreview) return;
+            const code = cmpPromoInput.value.trim();
+            if (promoMode !== 'existing' || !code) {
+                cmpPromoPreview.style.display = 'none';
+                cmpPromoPreview.innerHTML = '';
+                return;
+            }
+            const found = findPromoInCache(code);
+            cmpPromoPreview.style.display = 'block';
+            if (found) {
+                const exp = promoExpiryToYmd(found.expiryDate);
+                const where = promoWorksOnSite(found) ? 'На сайте и в amoCRM' : 'Только в amoCRM';
+                cmpPromoPreview.innerHTML = `<strong>${escHtml(found.code)}</strong> - ${escHtml(formatPromoShortSummary(found))} <span class="pcx-vx-muted">(${escHtml(found.status)}, ${where}${exp ? `, до ${escHtml(formatDate(exp))}` : ''})</span>`;
+                return;
+            }
+            const inAmo = amoCRMPromoCodes.some(a => promoCodeKey(a.value) === promoCodeKey(code));
+            cmpPromoPreview.innerHTML = inAmo
+                ? `Код <strong>${escHtml(code.toUpperCase())}</strong> есть только в поле amoCRM (условия в базе не заданы).`
+                : `Код <strong>${escHtml(code.toUpperCase())}</strong> не найден в базе. Нажмите «+ Новый промокод», чтобы задать скидку или описание.`;
+        };
+        pcxEnhanceCombo(cmpPromoInput, getCampaignComboItems, { onSelect: syncCampaignPromoPreview });
+        cmpPromoInput.addEventListener('input', syncCampaignPromoPreview);
+        syncCampaignPromoPreview();
 
         modal.querySelectorAll('[data-vars-for] [data-ins]').forEach(chip => {
             chip.onclick = () => {
@@ -8895,20 +9205,25 @@
             btn.onclick = () => {
                 promoMode = btn.dataset.pm;
                 modal.querySelectorAll('[data-pm]').forEach(b => b.classList.toggle('is-active', b === btn));
-                document.getElementById('cmp-ed-promo-existing').style.display = promoMode === 'existing' ? 'block' : 'none';
-                document.getElementById('cmp-ed-promo-new').style.display = promoMode === 'new' ? 'flex' : 'none';
+                cmpPromoBox.style.display = promoMode === 'existing' ? 'flex' : 'none';
+                syncCampaignPromoPreview();
             };
         });
 
-        const withDiscountCb = document.getElementById('cmp-np-with-discount');
-        const discountBox = document.getElementById('cmp-np-discount-fields');
-        const npHint = document.getElementById('cmp-np-hint');
-        withDiscountCb.onchange = () => {
-            const on = withDiscountCb.checked;
-            discountBox.style.display = on ? 'grid' : 'none';
-            npHint.textContent = on
-                ? 'Промокод со скидкой заведётся в базе, отправится на сайт и добавится в поле «Промокод» amoCRM.'
-                : 'Код добавится только в поле «Промокод» сделки amoCRM (для учёта рассылки и аналитики), без скидки на сайте.';
+        document.getElementById('cmp-ed-create-promo-btn').onclick = () => {
+            const cur = cmpPromoInput.value.trim().toUpperCase();
+            openPromoEditorModal({
+                mode: 'create',
+                prefillCode: cur && !findPromoInCache(cur) ? cur : '',
+                onSaved: (created) => {
+                    if (!created || !created.code) return;
+                    promoMode = 'existing';
+                    modal.querySelectorAll('[data-pm]').forEach(b => b.classList.toggle('is-active', b.dataset.pm === 'existing'));
+                    cmpPromoBox.style.display = 'flex';
+                    cmpPromoInput.value = created.code;
+                    syncCampaignPromoPreview();
+                }
+            });
         };
 
         document.getElementById('cmp-ed-save').onclick = async () => {
@@ -8935,37 +9250,8 @@
                 })),
                 promo_code: ''
             };
-            let createdWithDiscount = false;
             if (promoMode === 'existing') {
-                payload.promo_code = document.getElementById('cmp-ed-promo-code').value.trim();
-            } else if (promoMode === 'new') {
-                const code = document.getElementById('cmp-np-code').value.trim();
-                if (!code) {
-                    errBox.innerHTML = vxNote('warn', 'Укажите код промокода');
-                    return;
-                }
-                if (withDiscountCb.checked) {
-                    const disc = parseFloat(document.getElementById('cmp-np-disc').value);
-                    if (isNaN(disc) || disc <= 0) {
-                        errBox.innerHTML = vxNote('warn', 'Укажите размер скидки больше 0');
-                        return;
-                    }
-                    createdWithDiscount = true;
-                    const minVal = parseFloat(document.getElementById('cmp-np-min').value);
-                    const maxVal = parseInt(document.getElementById('cmp-np-max').value, 10);
-                    payload.new_promo = {
-                        code,
-                        type: document.getElementById('cmp-np-type').value,
-                        discount: disc,
-                        discount_type: document.getElementById('cmp-np-dtype').value,
-                        min_order_amount: isNaN(minVal) || minVal <= 0 ? null : minVal,
-                        expiry_date: document.getElementById('cmp-np-exp').value.trim(),
-                        max_usages: isNaN(maxVal) || maxVal <= 0 ? null : maxVal,
-                        description: document.getElementById('cmp-np-desc').value.trim()
-                    };
-                } else {
-                    payload.promo_code = code;
-                }
+                payload.promo_code = cmpPromoInput.value.trim();
             }
             saveBtn.disabled = true;
             try {
@@ -8991,13 +9277,6 @@
                             await loyaltyUploadMedia(savedId, 'reply', f, btnId);
                         }
                     }
-                }
-                if (createdWithDiscount) {
-                    localStorage.removeItem('promo_codes_cache');
-                    await syncWithGoogleSheet(true, true);
-                }
-                if (promoMode === 'new') {
-                    await syncWithAmoCRM(true, true);
                 }
                 cmpQuickCache = null;
                 if (res.warning) showNotification(res.warning, 'warning');
