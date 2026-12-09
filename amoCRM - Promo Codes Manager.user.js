@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         amoCRM - Promo Codes & Bonus Manager
 // @namespace    http://tampermonkey.net/
-// @version      3.14.0
+// @version      3.15.0
 // @description  Управление промокодами, бонусными баллами, подарочными сертификатами и подписками в amoCRM: проверка, списание, аналитика кэшбека, применения промокодов и замен по флористам
 // @author       Вы
 // @match        https://*.amocrm.ru/*
@@ -737,6 +737,28 @@
             .pcx-cmp-btn-card__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
             .pcx-cmp-btn-card__num { font-size: 13px; font-weight: 700; color: var(--pcx-text); }
             .pcx-cmp-btn-card__acts { display: flex; align-items: center; gap: 6px; }
+            .pcx-cmp-btn-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+            .pcx-cmp-btn-row > label { font-size: 12px; font-weight: 600; color: var(--pcx-text-2); flex: 0 0 auto; margin: 0; }
+            .pcx-cmp-btn-row > select { flex: 1 1 200px; min-width: 0; height: 34px !important; padding: 0 10px !important; font-size: 13px !important; }
+            .pcx-cmp-step-jump { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+                padding: 8px 10px; background: var(--pcx-surface-2); border: 1px solid var(--pcx-border); border-radius: 9px; font-size: 12.5px; color: var(--pcx-text-2); }
+            .pcx-cmp-check { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 500; color: var(--pcx-text-2); cursor: pointer; user-select: none; }
+            .pcx-cmp-check input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--pcx-accent); margin: 0; cursor: pointer; }
+            .pcx-cmp-step-list { display: flex; flex-direction: column; gap: 12px; }
+            .pcx-cmp-step-card { background: var(--pcx-surface); border: 1px solid var(--pcx-border); border-radius: 12px;
+                padding: 13px; display: flex; flex-direction: column; gap: 10px; transition: border-color .2s, box-shadow .2s; }
+            .pcx-cmp-step-card.is-flash { border-color: var(--pcx-accent); box-shadow: 0 0 0 3px var(--pcx-accent-soft); }
+            .pcx-cmp-step-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+            .pcx-cmp-step-badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px;
+                background: var(--pcx-accent-soft); color: var(--pcx-accent); font-size: 12px; font-weight: 700; }
+            .pcx-cmp-step-links { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; font-size: 11.5px; color: var(--pcx-text-3); }
+            .pcx-cmp-link-pill { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 999px;
+                background: var(--pcx-surface-2); border: 1px solid var(--pcx-border); color: var(--pcx-text-2); font-weight: 600; }
+            .pcx-cmp-step-subhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+                padding-top: 6px; border-top: 1px dashed var(--pcx-border); }
+            .pcx-cmp-step-subhead__title { font-size: 12.5px; font-weight: 700; color: var(--pcx-text-2); }
+            .pcx-cmp-step-card .pcx-cmp-btn-card { background: var(--pcx-surface-2); }
+            .pcx-cmp-step-card .pcx-cmp-step-jump { background: var(--pcx-surface); }
             #promo-codes-overlay button.pcx-btn--xs { height: 28px; padding: 0 9px !important; font-size: 12px !important; }
             .pcx-cmp-send-branches { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
             .pcx-cmp-send-branch { display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -7135,12 +7157,13 @@
         return cmpRunStateByCamp.get(campId);
     }
 
-    async function loyaltyUploadMedia(campaignId, kind, file, buttonId = 0) {
+    async function loyaltyUploadMedia(campaignId, kind, file, buttonId = 0, stepId = 0) {
         const { url, token } = await getLoyaltySettings();
         if (!token) throw new Error('Не задан токен доступа');
         const fd = new FormData();
         fd.append('kind', kind);
         if (buttonId > 0) fd.append('button_id', String(buttonId));
+        if (stepId > 0) fd.append('step_id', String(stepId));
         fd.append('file', file, file.name || 'photo.jpg');
         return new Promise((resolve, reject) => {
             GM.xmlHttpRequest({
@@ -8852,13 +8875,40 @@
         const initBtns = (Array.isArray(c.buttons) && c.buttons.length > 0)
             ? c.buttons
             : (c.button_label ? [{ id: 0, label: c.button_label, reply_text: c.reply_text || '', reply_media: c.reply_media || [] }] : []);
-        const editorButtons = initBtns.map(b => ({
+        const mapEditorBtn = (b) => ({
             id: b.id || 0,
             label: String(b.label || ''),
             reply_text: String(b.reply_text || ''),
+            next_step_key: String(b.next_step_key || ''),
+            notify_amo: b.notify_amo !== false,
             kept: [...(b.reply_media || [])],
             pending: []
+        });
+        const editorButtons = initBtns.map(mapEditorBtn);
+        const initSteps = Array.isArray(c.steps) ? c.steps : [];
+        const editorSteps = initSteps.map((s, i) => ({
+            id: s.id || 0,
+            key: String(s.key || `s_${i + 1}`),
+            title: String(s.title || ''),
+            body_text: String(s.body_text || ''),
+            kept: [...(s.media || [])],
+            pending: [],
+            buttons: (Array.isArray(s.buttons) ? s.buttons : []).map(mapEditorBtn)
         }));
+        let nextStepSeq = editorSteps.length + 1;
+        const allocStepKey = () => {
+            while (editorSteps.some(s => s.key === `s_${nextStepSeq}`)) nextStepSeq++;
+            return `s_${nextStepSeq++}`;
+        };
+        const createStepObj = (title = '') => ({
+            id: 0,
+            key: allocStepKey(),
+            title,
+            body_text: '',
+            kept: [],
+            pending: [],
+            buttons: []
+        });
         let fallbackReplyText = editorButtons.length === 0 ? String(c.reply_text || '') : '';
         let keptFallbackReply = editorButtons.length === 0 ? [...(c.reply_media || [])] : [];
         let pendingFallbackReply = [];
@@ -8948,10 +8998,10 @@
 
                 <div class="pcx-cmp-sec">
                     <div class="pcx-cmp-sec__head">
-                        <h4 class="pcx-cmp-sec__title">Кнопки и ответы после нажатия (до 10 шт.)</h4>
+                        <h4 class="pcx-cmp-sec__title">Кнопки первого сообщения (до 10 шт.)</h4>
                         <button type="button" class="pcx-btn pcx-btn--secondary pcx-btn--sm" id="cmp-ed-add-btn">+ Добавить кнопку</button>
                     </div>
-                    <div class="pcx-vx-muted">До 6 кнопок - по 1 в ряд, 7-10 кнопок - автоматически по 2 в ряд (максимум для ВК - 10 кнопок). У каждой кнопки свой текст и до 5 фото ответа; если оба пусты, клиенту просто уйдёт фиксация выбора в amoCRM.</div>
+                    <div class="pcx-vx-muted">До 6 кнопок - по 1 в ряд, 7-10 кнопок - автоматически по 2 в ряд (максимум для ВК - 10 кнопок). Кнопка может выдать простой ответ (текст/фото) или перевести клиента на следующий шаг цепочки. Снимите галочку «Отправлять в amoCRM» для промежуточных шагов опроса.</div>
                     <div class="pcx-cmp-btn-list" id="cmp-ed-buttons-list"></div>
                     <div id="cmp-ed-fallback-reply" style="display:none; flex-direction:column; gap:10px;">
                         <div class="pcx-vx-field">
@@ -8972,6 +9022,15 @@
                             <div class="pcx-cmp-thumbs" id="cmp-ed-rthumbs"></div>
                         </div>
                     </div>
+                </div>
+
+                <div class="pcx-cmp-sec" id="cmp-ed-steps-sec">
+                    <div class="pcx-cmp-sec__head">
+                        <h4 class="pcx-cmp-sec__title">Шаги цепочки (продолжение по кнопкам, до 25)</h4>
+                        <button type="button" class="pcx-btn pcx-btn--secondary pcx-btn--sm" id="cmp-ed-add-step">+ Добавить шаг</button>
+                    </div>
+                    <div class="pcx-vx-muted">Добавляйте следующие сообщения сценария и направляйте в них любые кнопки (можно вести сразу несколько кнопок в один и тот же шаг). Названия шагов видны только вам.</div>
+                    <div class="pcx-cmp-step-list" id="cmp-ed-steps-list"></div>
                 </div>
 
                 <div id="cmp-ed-err"></div>
@@ -9058,10 +9117,201 @@
         const fallbackBoxEl = document.getElementById('cmp-ed-fallback-reply');
         const addBtnEl = document.getElementById('cmp-ed-add-btn');
         const fallbackTextEl = document.getElementById('cmp-ed-rtext');
+        const stepsListEl = document.getElementById('cmp-ed-steps-list');
+        const addStepEl = document.getElementById('cmp-ed-add-step');
         fallbackTextEl.addEventListener('input', () => { fallbackReplyText = fallbackTextEl.value; });
 
         const renderFallbackThumbs = () => {
             drawMediaBox(document.getElementById('cmp-ed-rthumbs'), keptFallbackReply, pendingFallbackReply, renderFallbackThumbs);
+        };
+
+        const stepDisplayName = (step, idx) => {
+            const t = String(step.title || '').trim();
+            return t ? `Шаг ${idx + 1}: ${t}` : `Шаг ${idx + 1}`;
+        };
+
+        const scrollToStepCard = (stepKey) => {
+            const card = stepsListEl.querySelector(`[data-step-card="${CSS.escape(stepKey)}"]`);
+            if (!card) return;
+            card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            card.classList.add('is-flash');
+            setTimeout(() => card.classList.remove('is-flash'), 1200);
+        };
+
+        const collectStepBacklinks = (stepKey) => {
+            const links = [];
+            editorButtons.forEach((b, bi) => {
+                if (b.next_step_key === stepKey) {
+                    const lbl = b.label.trim() || `Кнопка ${bi + 1}`;
+                    links.push(`Начало -> «${lbl}»`);
+                }
+            });
+            editorSteps.forEach((st, si) => {
+                st.buttons.forEach((b, bi) => {
+                    if (b.next_step_key === stepKey) {
+                        const lbl = b.label.trim() || `Кнопка ${bi + 1}`;
+                        links.push(`${stepDisplayName(st, si)} -> «${lbl}»`);
+                    }
+                });
+            });
+            return links;
+        };
+
+        const renderButtonCards = (containerEl, btnList, selfStepKey, onStructuralChange) => {
+            const renderSelf = () => renderButtonCards(containerEl, btnList, selfStepKey, onStructuralChange);
+            containerEl.innerHTML = btnList.map((b, idx) => {
+                const len = b.label.trim().length;
+                const cntCls = 'pcx-cmp-counter' + (len > 40 ? ' is-over' : (len >= 34 ? ' is-warn' : ''));
+                const targetIdx = b.next_step_key ? editorSteps.findIndex(s => s.key === b.next_step_key) : -1;
+                if (b.next_step_key && targetIdx < 0) b.next_step_key = '';
+                const stepOptions = editorSteps
+                    .map((s, si) => ({ s, si }))
+                    .filter(({ s }) => !selfStepKey || s.key !== selfStepKey)
+                    .map(({ s, si }) => `<option value="${escHtml(s.key)}" ${b.next_step_key === s.key ? 'selected' : ''}>Перейти к: ${escHtml(stepDisplayName(s, si))}</option>`)
+                    .join('');
+                const newOption = editorSteps.length < 25 ? '<option value="__new__">+ Создать новый шаг...</option>' : '';
+                const targetName = targetIdx >= 0 ? stepDisplayName(editorSteps[targetIdx], targetIdx) : '';
+                return `
+                    <div class="pcx-cmp-btn-card" data-btn-idx="${idx}">
+                        <div class="pcx-cmp-btn-card__head">
+                            <span class="pcx-cmp-btn-card__num">Кнопка ${idx + 1}</span>
+                            <div class="pcx-cmp-btn-card__acts">
+                                <span class="${cntCls}" data-btn-cnt="${idx}">${len} / 40 для ВК</span>
+                                <button type="button" class="pcx-btn pcx-btn--ghost pcx-btn--xs" data-btn-up="${idx}" ${idx === 0 ? 'disabled' : ''} title="Выше">↑</button>
+                                <button type="button" class="pcx-btn pcx-btn--ghost pcx-btn--xs" data-btn-down="${idx}" ${idx === btnList.length - 1 ? 'disabled' : ''} title="Ниже">↓</button>
+                                <button type="button" class="pcx-btn pcx-btn--danger pcx-btn--xs" data-btn-rm="${idx}">Удалить</button>
+                            </div>
+                        </div>
+                        <div class="pcx-vx-field">
+                            <input type="text" maxlength="64" data-btn-label="${idx}" placeholder="Текст на кнопке (например: Букеты до 3000)" value="${escHtml(b.label)}">
+                        </div>
+                        <div class="pcx-cmp-btn-row">
+                            <label>После нажатия:</label>
+                            <select data-btn-action="${idx}">
+                                <option value="" ${!b.next_step_key ? 'selected' : ''}>Простой ответ (текст / фото и конец ветки)</option>
+                                ${stepOptions}
+                                ${newOption}
+                            </select>
+                        </div>
+                        ${b.next_step_key ? `
+                            <div class="pcx-cmp-step-jump">
+                                <span>Клиент получит сообщение <strong>${escHtml(targetName)}</strong></span>
+                                <button type="button" class="pcx-btn pcx-btn--secondary pcx-btn--xs" data-btn-jump="${escHtml(b.next_step_key)}">К шагу →</button>
+                            </div>` : `
+                            <div class="pcx-vx-field">
+                                <textarea rows="2" data-btn-reply="${idx}" placeholder="Текст ответа (необяз. - если пусто и есть фото, уйдут только фото)">${escHtml(b.reply_text)}</textarea>
+                                <div class="pcx-cmp-vars" data-btn-vars="${idx}">
+                                    <span class="pcx-cmp-vars__lbl">Вставить:</span>
+                                    <button type="button" class="pcx-cmp-var-chip" data-ins="{имя}">+ {имя}</button>
+                                    <button type="button" class="pcx-cmp-var-chip" data-ins="{имя|друг}">+ {имя|друг}</button>
+                                    <button type="button" class="pcx-cmp-var-chip" data-ins="{промокод}">+ {промокод}</button>
+                                </div>
+                            </div>
+                            <div class="pcx-vx-field">
+                                <div class="pcx-vx-row">
+                                    <label class="pcx-btn pcx-btn--secondary pcx-btn--xs">+ Фото ответа (до 5)<input type="file" data-btn-files="${idx}" accept="image/jpeg,image/png,image/webp" multiple style="display:none;"></label>
+                                    <span class="pcx-vx-muted">Загружено: ${b.kept.length + b.pending.length} / 5</span>
+                                </div>
+                                <div class="pcx-cmp-thumbs" data-btn-thumbs="${idx}"></div>
+                            </div>`}
+                        <label class="pcx-cmp-check">
+                            <input type="checkbox" data-btn-amo="${idx}" ${b.notify_amo ? 'checked' : ''}>
+                            Отправлять в amoCRM (заявка и промокод)
+                        </label>
+                    </div>`;
+            }).join('');
+
+            btnList.forEach((b, idx) => {
+                const lblEl = containerEl.querySelector(`[data-btn-label="${idx}"]`);
+                const cntEl = containerEl.querySelector(`[data-btn-cnt="${idx}"]`);
+                const actEl = containerEl.querySelector(`[data-btn-action="${idx}"]`);
+                const amoEl = containerEl.querySelector(`[data-btn-amo="${idx}"]`);
+                const repEl = containerEl.querySelector(`[data-btn-reply="${idx}"]`);
+                const filesEl = containerEl.querySelector(`[data-btn-files="${idx}"]`);
+                const thumbsEl = containerEl.querySelector(`[data-btn-thumbs="${idx}"]`);
+                lblEl.oninput = () => {
+                    b.label = lblEl.value;
+                    const len = b.label.trim().length;
+                    cntEl.textContent = `${len} / 40 для ВК`;
+                    cntEl.className = 'pcx-cmp-counter' + (len > 40 ? ' is-over' : (len >= 34 ? ' is-warn' : ''));
+                };
+                lblEl.onblur = () => { onStructuralChange('label'); };
+                actEl.onchange = () => {
+                    const val = actEl.value;
+                    if (val === '__new__') {
+                        if (editorSteps.length >= 25) {
+                            showNotification('Максимум 25 шагов в цепочке', 'warning');
+                            actEl.value = b.next_step_key || '';
+                            return;
+                        }
+                        const ns = createStepObj(b.label.trim() ? `После «${b.label.trim().slice(0, 32)}»` : '');
+                        editorSteps.push(ns);
+                        b.next_step_key = ns.key;
+                        onStructuralChange('steps', ns.key);
+                        return;
+                    }
+                    b.next_step_key = val;
+                    onStructuralChange('links');
+                };
+                amoEl.onchange = () => { b.notify_amo = amoEl.checked; };
+                if (repEl) {
+                    repEl.oninput = () => { b.reply_text = repEl.value; };
+                    containerEl.querySelectorAll(`[data-btn-vars="${idx}"] [data-ins]`).forEach(chip => {
+                        chip.onclick = () => cmpInsertAtCursor(repEl, chip.dataset.ins);
+                    });
+                }
+                if (filesEl && thumbsEl) {
+                    filesEl.onchange = (e) => {
+                        for (const f of Array.from(e.target.files || [])) {
+                            if (b.kept.length + b.pending.length < 5) b.pending.push(f);
+                        }
+                        e.target.value = '';
+                        renderSelf();
+                    };
+                    drawMediaBox(thumbsEl, b.kept, b.pending, renderSelf);
+                }
+            });
+
+            containerEl.querySelectorAll('[data-btn-jump]').forEach(el => {
+                el.onclick = () => scrollToStepCard(el.dataset.btnJump);
+            });
+            containerEl.querySelectorAll('[data-btn-up]').forEach(el => {
+                el.onclick = () => {
+                    const i = Number(el.dataset.btnUp);
+                    if (i <= 0) return;
+                    [btnList[i - 1], btnList[i]] = [btnList[i], btnList[i - 1]];
+                    onStructuralChange('buttons');
+                };
+            });
+            containerEl.querySelectorAll('[data-btn-down]').forEach(el => {
+                el.onclick = () => {
+                    const i = Number(el.dataset.btnDown);
+                    if (i >= btnList.length - 1) return;
+                    [btnList[i], btnList[i + 1]] = [btnList[i + 1], btnList[i]];
+                    onStructuralChange('buttons');
+                };
+            });
+            containerEl.querySelectorAll('[data-btn-rm]').forEach(el => {
+                el.onclick = () => {
+                    const i = Number(el.dataset.btnRm);
+                    const [removed] = btnList.splice(i, 1);
+                    if (removed && removed.kept) {
+                        removed.kept.forEach(m => { if (m && m.id) removedMediaIds.push(m.id); });
+                    }
+                    onStructuralChange('links');
+                };
+            });
+        };
+
+        const refreshStepBacklinksOnly = () => {
+            editorSteps.forEach((st) => {
+                const linksBox = stepsListEl.querySelector(`[data-step-links="${CSS.escape(st.key)}"]`);
+                if (!linksBox) return;
+                const links = collectStepBacklinks(st.key);
+                linksBox.innerHTML = links.length
+                    ? `Сюда ведут: ${links.map(l => `<span class="pcx-cmp-link-pill">${escHtml(l)}</span>`).join('')}`
+                    : 'Пока ни одна кнопка сюда не ведёт - выберите этот шаг в действии любой кнопки выше.';
+            });
         };
 
         const renderEditorButtons = () => {
@@ -9076,26 +9326,51 @@
             }
             fallbackBoxEl.style.display = 'none';
             buttonsListEl.style.display = 'flex';
-            buttonsListEl.innerHTML = editorButtons.map((b, idx) => {
-                const len = b.label.trim().length;
-                const cntCls = 'pcx-cmp-counter' + (len > 40 ? ' is-over' : (len >= 34 ? ' is-warn' : ''));
+            renderButtonCards(buttonsListEl, editorButtons, '', (reason, focusKey) => {
+                if (reason === 'steps') {
+                    renderAllChainEditors();
+                    if (focusKey) setTimeout(() => scrollToStepCard(focusKey), 30);
+                } else if (reason === 'label' || reason === 'links') {
+                    refreshStepBacklinksOnly();
+                    if (reason === 'links') renderEditorButtons();
+                } else {
+                    renderEditorButtons();
+                }
+            });
+        };
+
+        const renderEditorSteps = () => {
+            addStepEl.disabled = editorSteps.length >= 25;
+            addStepEl.textContent = `+ Добавить шаг (${editorSteps.length}/25)`;
+            if (editorSteps.length === 0) {
+                stepsListEl.innerHTML = '<div class="pcx-vx-muted">Шагов пока нет - можно ограничиться простыми ответами кнопок выше или нажать «+ Добавить шаг» для многошагового бота.</div>';
+                return;
+            }
+            stepsListEl.innerHTML = editorSteps.map((st, sIdx) => {
+                const links = collectStepBacklinks(st.key);
                 return `
-                    <div class="pcx-cmp-btn-card" data-btn-idx="${idx}">
-                        <div class="pcx-cmp-btn-card__head">
-                            <span class="pcx-cmp-btn-card__num">Кнопка ${idx + 1}</span>
+                    <div class="pcx-cmp-step-card" data-step-card="${escHtml(st.key)}">
+                        <div class="pcx-cmp-step-head">
+                            <span class="pcx-cmp-step-badge">Шаг ${sIdx + 1}</span>
                             <div class="pcx-cmp-btn-card__acts">
-                                <span class="${cntCls}" data-btn-cnt="${idx}">${len} / 40 для ВК</span>
-                                <button type="button" class="pcx-btn pcx-btn--ghost pcx-btn--xs" data-btn-up="${idx}" ${idx === 0 ? 'disabled' : ''} title="Выше">↑</button>
-                                <button type="button" class="pcx-btn pcx-btn--ghost pcx-btn--xs" data-btn-down="${idx}" ${idx === editorButtons.length - 1 ? 'disabled' : ''} title="Ниже">↓</button>
-                                <button type="button" class="pcx-btn pcx-btn--danger pcx-btn--xs" data-btn-rm="${idx}">Удалить</button>
+                                <button type="button" class="pcx-btn pcx-btn--ghost pcx-btn--xs" data-step-up="${sIdx}" ${sIdx === 0 ? 'disabled' : ''} title="Выше">↑</button>
+                                <button type="button" class="pcx-btn pcx-btn--ghost pcx-btn--xs" data-step-down="${sIdx}" ${sIdx === editorSteps.length - 1 ? 'disabled' : ''} title="Ниже">↓</button>
+                                <button type="button" class="pcx-btn pcx-btn--danger pcx-btn--xs" data-step-rm="${sIdx}">Удалить шаг</button>
                             </div>
                         </div>
-                        <div class="pcx-vx-field">
-                            <input type="text" maxlength="64" data-btn-label="${idx}" placeholder="Текст на кнопке (например: Букеты до 3000)" value="${escHtml(b.label)}">
+                        <div class="pcx-cmp-step-links" data-step-links="${escHtml(st.key)}">
+                            ${links.length
+                                ? `Сюда ведут: ${links.map(l => `<span class="pcx-cmp-link-pill">${escHtml(l)}</span>`).join('')}`
+                                : 'Пока ни одна кнопка сюда не ведёт - выберите этот шаг в действии любой кнопки выше.'}
                         </div>
                         <div class="pcx-vx-field">
-                            <textarea rows="2" data-btn-reply="${idx}" placeholder="Текст ответа (необяз. - если пусто и есть фото, уйдут только фото)">${escHtml(b.reply_text)}</textarea>
-                            <div class="pcx-cmp-vars" data-btn-vars="${idx}">
+                            <label>Название шага (только для вас)</label>
+                            <input type="text" maxlength="100" data-step-title="${sIdx}" placeholder="Например: Что раздражает? или Подача + СЕКРЕТ" value="${escHtml(st.title)}">
+                        </div>
+                        <div class="pcx-vx-field">
+                            <label>Текст сообщения</label>
+                            <textarea rows="3" data-step-body="${sIdx}" placeholder="Текст сообщения для этого шага...">${escHtml(st.body_text)}</textarea>
+                            <div class="pcx-cmp-vars" data-step-vars="${sIdx}">
                                 <span class="pcx-cmp-vars__lbl">Вставить:</span>
                                 <button type="button" class="pcx-cmp-var-chip" data-ins="{имя}">+ {имя}</button>
                                 <button type="button" class="pcx-cmp-var-chip" data-ins="{имя|друг}">+ {имя|друг}</button>
@@ -9104,65 +9379,94 @@
                         </div>
                         <div class="pcx-vx-field">
                             <div class="pcx-vx-row">
-                                <label class="pcx-btn pcx-btn--secondary pcx-btn--xs">+ Фото ответа (до 5)<input type="file" data-btn-files="${idx}" accept="image/jpeg,image/png,image/webp" multiple style="display:none;"></label>
-                                <span class="pcx-vx-muted">Загружено: ${b.kept.length + b.pending.length} / 5</span>
+                                <label class="pcx-btn pcx-btn--secondary pcx-btn--xs">+ Фото шага (до 5)<input type="file" data-step-files="${sIdx}" accept="image/jpeg,image/png,image/webp" multiple style="display:none;"></label>
+                                <span class="pcx-vx-muted">Загружено: ${st.kept.length + st.pending.length} / 5</span>
                             </div>
-                            <div class="pcx-cmp-thumbs" data-btn-thumbs="${idx}"></div>
+                            <div class="pcx-cmp-thumbs" data-step-thumbs="${sIdx}"></div>
                         </div>
+                        <div class="pcx-cmp-step-subhead">
+                            <span class="pcx-cmp-step-subhead__title">Кнопки в этом шаге (${st.buttons.length}/10)</span>
+                            <button type="button" class="pcx-btn pcx-btn--secondary pcx-btn--xs" data-step-add-btn="${sIdx}" ${st.buttons.length >= 10 ? 'disabled' : ''}>+ Добавить кнопку</button>
+                        </div>
+                        <div class="pcx-cmp-btn-list" data-step-btns="${sIdx}"></div>
                     </div>`;
             }).join('');
 
-            editorButtons.forEach((b, idx) => {
-                const lblEl = buttonsListEl.querySelector(`[data-btn-label="${idx}"]`);
-                const cntEl = buttonsListEl.querySelector(`[data-btn-cnt="${idx}"]`);
-                const repEl = buttonsListEl.querySelector(`[data-btn-reply="${idx}"]`);
-                const filesEl = buttonsListEl.querySelector(`[data-btn-files="${idx}"]`);
-                const thumbsEl = buttonsListEl.querySelector(`[data-btn-thumbs="${idx}"]`);
-                lblEl.oninput = () => {
-                    b.label = lblEl.value;
-                    const len = b.label.trim().length;
-                    cntEl.textContent = `${len} / 40 для ВК`;
-                    cntEl.className = 'pcx-cmp-counter' + (len > 40 ? ' is-over' : (len >= 34 ? ' is-warn' : ''));
-                };
-                repEl.oninput = () => { b.reply_text = repEl.value; };
-                buttonsListEl.querySelectorAll(`[data-btn-vars="${idx}"] [data-ins]`).forEach(chip => {
-                    chip.onclick = () => cmpInsertAtCursor(repEl, chip.dataset.ins);
+            editorSteps.forEach((st, sIdx) => {
+                const titleEl = stepsListEl.querySelector(`[data-step-title="${sIdx}"]`);
+                const bodyEl = stepsListEl.querySelector(`[data-step-body="${sIdx}"]`);
+                const filesEl = stepsListEl.querySelector(`[data-step-files="${sIdx}"]`);
+                const thumbsEl = stepsListEl.querySelector(`[data-step-thumbs="${sIdx}"]`);
+                const addStepBtnEl = stepsListEl.querySelector(`[data-step-add-btn="${sIdx}"]`);
+                const stepBtnsEl = stepsListEl.querySelector(`[data-step-btns="${sIdx}"]`);
+
+                titleEl.oninput = () => { st.title = titleEl.value; };
+                titleEl.onblur = () => { renderAllChainEditors(); };
+                bodyEl.oninput = () => { st.body_text = bodyEl.value; };
+                stepsListEl.querySelectorAll(`[data-step-vars="${sIdx}"] [data-ins]`).forEach(chip => {
+                    chip.onclick = () => cmpInsertAtCursor(bodyEl, chip.dataset.ins);
                 });
                 filesEl.onchange = (e) => {
                     for (const f of Array.from(e.target.files || [])) {
-                        if (b.kept.length + b.pending.length < 5) b.pending.push(f);
+                        if (st.kept.length + st.pending.length < 5) st.pending.push(f);
                     }
                     e.target.value = '';
-                    renderEditorButtons();
+                    renderEditorSteps();
                 };
-                drawMediaBox(thumbsEl, b.kept, b.pending, renderEditorButtons);
-            });
-            buttonsListEl.querySelectorAll('[data-btn-up]').forEach(el => {
-                el.onclick = () => {
-                    const i = Number(el.dataset.btnUp);
-                    if (i <= 0) return;
-                    [editorButtons[i - 1], editorButtons[i]] = [editorButtons[i], editorButtons[i - 1]];
-                    renderEditorButtons();
+                drawMediaBox(thumbsEl, st.kept, st.pending, renderEditorSteps);
+
+                addStepBtnEl.onclick = () => {
+                    if (st.buttons.length >= 10) return;
+                    st.buttons.push(mapEditorBtn({}));
+                    renderEditorSteps();
                 };
-            });
-            buttonsListEl.querySelectorAll('[data-btn-down]').forEach(el => {
-                el.onclick = () => {
-                    const i = Number(el.dataset.btnDown);
-                    if (i >= editorButtons.length - 1) return;
-                    [editorButtons[i], editorButtons[i + 1]] = [editorButtons[i + 1], editorButtons[i]];
-                    renderEditorButtons();
-                };
-            });
-            buttonsListEl.querySelectorAll('[data-btn-rm]').forEach(el => {
-                el.onclick = () => {
-                    const i = Number(el.dataset.btnRm);
-                    const [removed] = editorButtons.splice(i, 1);
-                    if (removed && removed.kept) {
-                        removed.kept.forEach(m => { if (m && m.id) removedMediaIds.push(m.id); });
+                renderButtonCards(stepBtnsEl, st.buttons, st.key, (reason, focusKey) => {
+                    if (reason === 'steps') {
+                        renderAllChainEditors();
+                        if (focusKey) setTimeout(() => scrollToStepCard(focusKey), 30);
+                    } else if (reason === 'label' || reason === 'links') {
+                        refreshStepBacklinksOnly();
+                        if (reason === 'links') renderEditorSteps();
+                    } else {
+                        renderEditorSteps();
                     }
-                    renderEditorButtons();
+                });
+            });
+
+            stepsListEl.querySelectorAll('[data-step-up]').forEach(el => {
+                el.onclick = () => {
+                    const i = Number(el.dataset.stepUp);
+                    if (i <= 0) return;
+                    [editorSteps[i - 1], editorSteps[i]] = [editorSteps[i], editorSteps[i - 1]];
+                    renderAllChainEditors();
                 };
             });
+            stepsListEl.querySelectorAll('[data-step-down]').forEach(el => {
+                el.onclick = () => {
+                    const i = Number(el.dataset.stepDown);
+                    if (i >= editorSteps.length - 1) return;
+                    [editorSteps[i], editorSteps[i + 1]] = [editorSteps[i + 1], editorSteps[i]];
+                    renderAllChainEditors();
+                };
+            });
+            stepsListEl.querySelectorAll('[data-step-rm]').forEach(el => {
+                el.onclick = () => {
+                    const i = Number(el.dataset.stepRm);
+                    const [rm] = editorSteps.splice(i, 1);
+                    if (rm) {
+                        (rm.kept || []).forEach(m => { if (m && m.id) removedMediaIds.push(m.id); });
+                        (rm.buttons || []).forEach(b => (b.kept || []).forEach(m => { if (m && m.id) removedMediaIds.push(m.id); }));
+                        editorButtons.forEach(b => { if (b.next_step_key === rm.key) b.next_step_key = ''; });
+                        editorSteps.forEach(s => s.buttons.forEach(b => { if (b.next_step_key === rm.key) b.next_step_key = ''; }));
+                    }
+                    renderAllChainEditors();
+                };
+            });
+        };
+
+        const renderAllChainEditors = () => {
+            renderEditorButtons();
+            renderEditorSteps();
         };
 
         addBtnEl.onclick = () => {
@@ -9172,6 +9476,8 @@
                     id: 0,
                     label: '',
                     reply_text: fallbackReplyText.trim(),
+                    next_step_key: '',
+                    notify_amo: true,
                     kept: [...keptFallbackReply],
                     pending: [...pendingFallbackReply]
                 });
@@ -9180,11 +9486,18 @@
                 keptFallbackReply = [];
                 pendingFallbackReply = [];
             } else {
-                editorButtons.push({ id: 0, label: '', reply_text: '', kept: [], pending: [] });
+                editorButtons.push(mapEditorBtn({}));
             }
             renderEditorButtons();
         };
-        renderEditorButtons();
+        addStepEl.onclick = () => {
+            if (editorSteps.length >= 25) return;
+            const ns = createStepObj('');
+            editorSteps.push(ns);
+            renderAllChainEditors();
+            setTimeout(() => scrollToStepCard(ns.key), 30);
+        };
+        renderAllChainEditors();
 
         document.getElementById('cmp-ed-bfiles').onchange = (e) => {
             for (const f of Array.from(e.target.files || [])) {
@@ -9236,17 +9549,41 @@
                     return;
                 }
             }
+            for (let si = 0; si < editorSteps.length; si++) {
+                const st = editorSteps[si];
+                for (let bi = 0; bi < st.buttons.length; bi++) {
+                    if (!st.buttons[bi].label.trim()) {
+                        errBox.innerHTML = vxNote('warn', `Шаг ${si + 1}: укажите текст на кнопке №${bi + 1} или удалите её`);
+                        return;
+                    }
+                }
+                const hasContent = st.body_text.trim() || st.kept.length || st.pending.length || st.buttons.length;
+                if (!hasContent) {
+                    errBox.innerHTML = vxNote('warn', `Шаг ${si + 1}: заполните текст, фото или кнопки, либо удалите пустой шаг`);
+                    return;
+                }
+            }
+            const serializeEditorBtn = (b) => ({
+                id: b.id || 0,
+                label: b.label.trim(),
+                reply_text: b.next_step_key ? '' : b.reply_text.trim(),
+                next_step_key: b.next_step_key || '',
+                notify_amo: !!b.notify_amo
+            });
             const payload = {
                 title: document.getElementById('cmp-ed-title').value.trim(),
                 status: document.getElementById('cmp-ed-status').value,
                 valid_until: document.getElementById('cmp-ed-valid').value.trim(),
                 broadcast_text: document.getElementById('cmp-ed-btext').value.trim(),
                 button_label: editorButtons[0] ? editorButtons[0].label.trim() : '',
-                reply_text: editorButtons[0] ? editorButtons[0].reply_text.trim() : fallbackReplyText.trim(),
-                buttons: editorButtons.map(b => ({
-                    id: b.id || 0,
-                    label: b.label.trim(),
-                    reply_text: b.reply_text.trim()
+                reply_text: editorButtons[0] ? (editorButtons[0].next_step_key ? '' : editorButtons[0].reply_text.trim()) : fallbackReplyText.trim(),
+                buttons: editorButtons.map(serializeEditorBtn),
+                steps: editorSteps.map(st => ({
+                    id: st.id || 0,
+                    key: st.key,
+                    title: st.title.trim(),
+                    body_text: st.body_text.trim(),
+                    buttons: st.buttons.map(serializeEditorBtn)
                 })),
                 promo_code: ''
             };
@@ -9275,6 +9612,22 @@
                         const btnId = savedBtns[i] ? savedBtns[i].id : 0;
                         for (const f of editorButtons[i].pending) {
                             await loyaltyUploadMedia(savedId, 'reply', f, btnId);
+                        }
+                    }
+                }
+                const savedSteps = (res.campaign && Array.isArray(res.campaign.steps)) ? res.campaign.steps : [];
+                for (let si = 0; si < editorSteps.length; si++) {
+                    const st = editorSteps[si];
+                    const savedSt = savedSteps.find(x => x.key === st.key) || savedSteps[si] || null;
+                    if (!savedSt) continue;
+                    for (const f of st.pending) {
+                        await loyaltyUploadMedia(savedId, 'step', f, 0, savedSt.id);
+                    }
+                    const savedStBtns = Array.isArray(savedSt.buttons) ? savedSt.buttons : [];
+                    for (let bi = 0; bi < st.buttons.length; bi++) {
+                        const sbId = savedStBtns[bi] ? savedStBtns[bi].id : 0;
+                        for (const f of st.buttons[bi].pending) {
+                            await loyaltyUploadMedia(savedId, 'reply', f, sbId);
                         }
                     }
                 }
