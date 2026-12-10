@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         amoCRM - Promo Codes & Bonus Manager
 // @namespace    http://tampermonkey.net/
-// @version      3.15.0
+// @version      3.15.1
 // @description  Управление промокодами, бонусными баллами, подарочными сертификатами и подписками в amoCRM: проверка, списание, аналитика кэшбека, применения промокодов и замен по флористам
 // @author       Вы
 // @match        https://*.amocrm.ru/*
@@ -739,7 +739,8 @@
             .pcx-cmp-btn-card__acts { display: flex; align-items: center; gap: 6px; }
             .pcx-cmp-btn-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
             .pcx-cmp-btn-row > label { font-size: 12px; font-weight: 600; color: var(--pcx-text-2); flex: 0 0 auto; margin: 0; }
-            .pcx-cmp-btn-row > select { flex: 1 1 200px; min-width: 0; height: 34px !important; padding: 0 10px !important; font-size: 13px !important; }
+            #promo-codes-overlay .pcx-vx .pcx-cmp-btn-row > select { flex: 1 1 260px !important; width: auto !important; min-width: 240px !important; max-width: 100% !important; height: 36px !important; padding: 0 34px 0 12px !important; font-size: 13px !important; }
+            #promo-codes-overlay .pcx-cmp-modal textarea { width: 100% !important; min-height: 96px !important; max-height: none !important; resize: vertical !important; line-height: 1.45 !important; overflow-y: auto !important; box-sizing: border-box !important; }
             .pcx-cmp-step-jump { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
                 padding: 8px 10px; background: var(--pcx-surface-2); border: 1px solid var(--pcx-border); border-radius: 9px; font-size: 12.5px; color: var(--pcx-text-2); }
             .pcx-cmp-check { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 500; color: var(--pcx-text-2); cursor: pointer; user-select: none; }
@@ -8978,7 +8979,7 @@
                     <h4 class="pcx-cmp-sec__title">Сообщение рассылки (ВК, Telegram и MAX)</h4>
                     <div class="pcx-vx-field">
                         <label>Текст рассылки</label>
-                        <textarea id="cmp-ed-btext" rows="4" placeholder="Текст акции...">${escHtml(c.broadcast_text)}</textarea>
+                        <textarea id="cmp-ed-btext" rows="5" placeholder="Текст акции...">${escHtml(c.broadcast_text)}</textarea>
                         <div class="pcx-cmp-vars" data-vars-for="cmp-ed-btext">
                             <span class="pcx-cmp-vars__lbl">Вставить:</span>
                             <button type="button" class="pcx-cmp-var-chip" data-ins="{имя}">+ {имя}</button>
@@ -9006,7 +9007,7 @@
                     <div id="cmp-ed-fallback-reply" style="display:none; flex-direction:column; gap:10px;">
                         <div class="pcx-vx-field">
                             <label>Ответ для менеджеров в чате (без кнопок в рассылке)</label>
-                            <textarea id="cmp-ed-rtext" rows="3" placeholder="Вот наша весенняя подборка!">${escHtml(fallbackReplyText)}</textarea>
+                            <textarea id="cmp-ed-rtext" rows="4" placeholder="Вот наша весенняя подборка!">${escHtml(fallbackReplyText)}</textarea>
                             <div class="pcx-cmp-vars" data-vars-for="cmp-ed-rtext">
                                 <span class="pcx-cmp-vars__lbl">Вставить:</span>
                                 <button type="button" class="pcx-cmp-var-chip" data-ins="{имя}">+ {имя}</button>
@@ -9119,6 +9120,18 @@
         const fallbackTextEl = document.getElementById('cmp-ed-rtext');
         const stepsListEl = document.getElementById('cmp-ed-steps-list');
         const addStepEl = document.getElementById('cmp-ed-add-step');
+        const autoGrowTextarea = (ta) => {
+            if (!ta) return;
+            const fit = () => {
+                const cur = ta.offsetHeight || 0;
+                const need = Math.min(420, Math.max(96, ta.scrollHeight + 4));
+                if (need > cur) ta.style.height = need + 'px';
+            };
+            requestAnimationFrame(fit);
+            ta.addEventListener('input', fit);
+        };
+        autoGrowTextarea(document.getElementById('cmp-ed-btext'));
+        autoGrowTextarea(fallbackTextEl);
         fallbackTextEl.addEventListener('input', () => { fallbackReplyText = fallbackTextEl.value; });
 
         const renderFallbackThumbs = () => {
@@ -9199,7 +9212,7 @@
                                 <button type="button" class="pcx-btn pcx-btn--secondary pcx-btn--xs" data-btn-jump="${escHtml(b.next_step_key)}">К шагу →</button>
                             </div>` : `
                             <div class="pcx-vx-field">
-                                <textarea rows="2" data-btn-reply="${idx}" placeholder="Текст ответа (необяз. - если пусто и есть фото, уйдут только фото)">${escHtml(b.reply_text)}</textarea>
+                                <textarea rows="4" data-btn-reply="${idx}" placeholder="Текст ответа (необяз. - если пусто и есть фото, уйдут только фото)">${escHtml(b.reply_text)}</textarea>
                                 <div class="pcx-cmp-vars" data-btn-vars="${idx}">
                                     <span class="pcx-cmp-vars__lbl">Вставить:</span>
                                     <button type="button" class="pcx-cmp-var-chip" data-ins="{имя}">+ {имя}</button>
@@ -9255,6 +9268,7 @@
                 };
                 amoEl.onchange = () => { b.notify_amo = amoEl.checked; };
                 if (repEl) {
+                    autoGrowTextarea(repEl);
                     repEl.oninput = () => { b.reply_text = repEl.value; };
                     containerEl.querySelectorAll(`[data-btn-vars="${idx}"] [data-ins]`).forEach(chip => {
                         chip.onclick = () => cmpInsertAtCursor(repEl, chip.dataset.ins);
@@ -9369,7 +9383,7 @@
                         </div>
                         <div class="pcx-vx-field">
                             <label>Текст сообщения</label>
-                            <textarea rows="3" data-step-body="${sIdx}" placeholder="Текст сообщения для этого шага...">${escHtml(st.body_text)}</textarea>
+                            <textarea rows="4" data-step-body="${sIdx}" placeholder="Текст сообщения для этого шага...">${escHtml(st.body_text)}</textarea>
                             <div class="pcx-cmp-vars" data-step-vars="${sIdx}">
                                 <span class="pcx-cmp-vars__lbl">Вставить:</span>
                                 <button type="button" class="pcx-cmp-var-chip" data-ins="{имя}">+ {имя}</button>
@@ -9402,6 +9416,7 @@
 
                 titleEl.oninput = () => { st.title = titleEl.value; };
                 titleEl.onblur = () => { renderAllChainEditors(); };
+                autoGrowTextarea(bodyEl);
                 bodyEl.oninput = () => { st.body_text = bodyEl.value; };
                 stepsListEl.querySelectorAll(`[data-step-vars="${sIdx}"] [data-ins]`).forEach(chip => {
                     chip.onclick = () => cmpInsertAtCursor(bodyEl, chip.dataset.ins);
