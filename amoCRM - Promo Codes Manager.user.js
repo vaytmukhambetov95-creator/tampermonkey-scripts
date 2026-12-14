@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         amoCRM - Promo Codes & Bonus Manager
 // @namespace    http://tampermonkey.net/
-// @version      3.16.0
+// @version      3.17.0
 // @description  Управление промокодами, бонусными баллами, подарочными сертификатами и подписками в amoCRM: проверка, списание, аналитика кэшбека, применения промокодов и замен по флористам
 // @author       Вы
 // @match        https://*.amocrm.ru/*
@@ -2161,6 +2161,7 @@
         const activeTab = document.querySelector('.promo-tab.active')?.dataset?.tab;
         if (!container.isConnected || (activeTab && activeTab !== 'bonus')) return;
         const isAdmin = isLoyaltyAdmin();
+        const isLeadPage = /\/leads\/detail\/\d+/.test(window.location.href);
         loadCurrentBonusPoints();
         
         const currentLeadUrl = window.location.href;
@@ -2230,11 +2231,32 @@
                     <div style="background: white; padding: 20px; border-radius: 12px; margin-bottom: 30px; border: 1px solid #E7E7EC;">
                         <h3 style="margin: 0 0 20px 0; font-size: 18px; color: #D64545; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Списание баллов</h3>
 
-                        <div style="margin-bottom: 20px;">
+                        <div style="margin-bottom: 14px;">
                             <label style="display: block; margin-bottom: 8px; font-weight: 600; color: #16161A; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">Количество баллов для списания:</label>
-                            <input type="number" id="subtract-points-input" placeholder="100" step="0.01"
-                                style="width: 100%; padding: 12px; border: 1px solid #E7E7EC; border-radius: 10px; font-size: 16px; box-sizing: border-box; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">
+                            <div style="display: flex; gap: 8px; align-items: center;">
+                                <input type="number" id="subtract-points-input" placeholder="100" step="0.01"
+                                    style="flex: 1; padding: 12px; border: 1px solid #E7E7EC; border-radius: 10px; font-size: 16px; box-sizing: border-box; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">
+                                <button type="button" id="subtract-all-points-btn" style="
+                                    padding: 12px 16px;
+                                    background: #F7F7F9;
+                                    color: #16161A;
+                                    border: 1px solid #E7E7EC;
+                                    border-radius: 10px;
+                                    cursor: pointer;
+                                    font-size: 14px;
+                                    font-weight: 600;
+                                    white-space: nowrap;
+                                    font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
+                                ">Все</button>
+                            </div>
                         </div>
+
+                        ${isLeadPage ? `
+                            <label style="display: flex; align-items: center; gap: 8px; margin-bottom: 16px; font-size: 14px; color: #16161A; cursor: pointer; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;">
+                                <input type="checkbox" id="bonus-deduct-budget" checked style="width: 16px; height: 16px; accent-color: #D64545; cursor: pointer;">
+                                <span>Уменьшить бюджет сделки на списанные баллы</span>
+                            </label>
+                        ` : ''}
 
                         <button id="subtract-bonus-btn-public" style="
                             width: 100%;
@@ -2410,6 +2432,15 @@
         const publicSubtractBtn = document.getElementById('subtract-bonus-btn-public');
         if (publicSubtractBtn) {
             publicSubtractBtn.onclick = () => modifyBonusPoints('subtract', 'subtract-points-input', 'subtract-result');
+        }
+        const subtractAllBtn = document.getElementById('subtract-all-points-btn');
+        if (subtractAllBtn) {
+            subtractAllBtn.onclick = () => {
+                const input = document.getElementById('subtract-points-input');
+                if (input && currentBonusPoints > 0) {
+                    input.value = String(Number(currentBonusPoints.toFixed(2)));
+                }
+            };
         }
 
         const createRequestBtn = document.getElementById('create-request-btn');
@@ -4560,16 +4591,55 @@
                 pointsInput.value = '';
                 
                 const actionText = action === 'add' ? 'начислено' : 'списано';
-                showResult(resultDiv, `Успешно ${actionText} ${points.toFixed(2)} баллов. Новый баланс: ${newBalance.toFixed(2)}`, 'success');
-                
-                showNotification(`Баллы успешно ${actionText}!`, 'success');
-                
                 const transactionType = action === 'add' ? 'начисление' : 'списание';
                 const leadIdMatch = window.location.href.match(/\/leads\/detail\/(\d+)/);
                 const leadId = leadIdMatch ? leadIdMatch[1] : '';
                 const leadName = document.querySelector('.card-name__name')?.textContent || '';
-                
-                await logBonusTransaction(transactionType, points, currentContactId, currentContactName, leadId, leadName, 'админ');
+                const txSource = isLoyaltyAdmin() ? 'админ' : 'менеджер';
+
+                let resultMsg = `Успешно ${actionText} ${points.toFixed(2)} баллов. Новый баланс: ${newBalance.toFixed(2)}`;
+                let resultKind = 'success';
+
+                // Уменьшение бюджета сделки при списании баллов (замена кнопки F5 "Списать бонусы")
+                const deductCb = document.getElementById('bonus-deduct-budget');
+                if (action === 'subtract' && leadId && resultId === 'subtract-result' && deductCb && deductCb.checked) {
+                    try {
+                        const leadResp = await fetch(`https://${domain}/api/v4/leads/${leadId}`, { method: 'GET' });
+                        if (!leadResp.ok) {
+                            throw new Error(`HTTP ${leadResp.status}`);
+                        }
+                        const leadData = await leadResp.json();
+                        const oldPrice = Number(leadData.price || 0);
+                        const newPrice = Math.max(0, Math.round(oldPrice - points));
+                        const patchResp = await fetch(`https://${domain}/api/v4/leads/${leadId}`, {
+                            method: 'PATCH',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ price: newPrice })
+                        });
+                        if (!patchResp.ok) {
+                            throw new Error(`HTTP ${patchResp.status}`);
+                        }
+                        const budgetInput = document.querySelector('input[name="lead[PRICE]"]');
+                        if (budgetInput) {
+                            budgetInput.value = String(newPrice);
+                            budgetInput.dispatchEvent(new Event('change', { bubbles: true }));
+                        }
+                        const budgetSpan = document.querySelector('.card-budget__value');
+                        if (budgetSpan) {
+                            budgetSpan.textContent = newPrice.toLocaleString('ru-RU');
+                        }
+                        resultMsg += `. Бюджет сделки обновлён: ${oldPrice} -> ${newPrice}`;
+                    } catch (budgetErr) {
+                        console.error('Ошибка обновления бюджета сделки:', budgetErr);
+                        resultMsg += `. Баллы списаны, но бюджет сделки не удалось обновить автоматически (${budgetErr.message}) - поправьте вручную`;
+                        resultKind = 'warning';
+                    }
+                }
+
+                showResult(resultDiv, resultMsg, resultKind);
+                showNotification(`Баллы успешно ${actionText}!`, resultKind);
+
+                await logBonusTransaction(transactionType, points, currentContactId, currentContactName, leadId, leadName, txSource);
             } else {
                 const errorText = await response.text();
                 console.error('Ошибка обновления баллов:', errorText);
