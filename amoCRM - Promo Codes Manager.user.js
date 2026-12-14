@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         amoCRM - Promo Codes & Bonus Manager
 // @namespace    http://tampermonkey.net/
-// @version      3.15.1
+// @version      3.16.0
 // @description  Управление промокодами, бонусными баллами, подарочными сертификатами и подписками в amoCRM: проверка, списание, аналитика кэшбека, применения промокодов и замен по флористам
 // @author       Вы
 // @match        https://*.amocrm.ru/*
@@ -1202,12 +1202,17 @@
         }
     }
 
+    function isUpgradePromo(promo) {
+        return Boolean(promo && String(promo.discountType || '').trim().toLowerCase() === 'увеличение');
+    }
+
     function isNonDiscountPromo(promo) {
-        return !promo || !Number(promo.discount) || Number(promo.discount) <= 0;
+        return !promo || (!isUpgradePromo(promo) && (!Number(promo.discount) || Number(promo.discount) <= 0));
     }
 
     function formatPromoBenefit(promo) {
         if (!promo) return '';
+        if (isUpgradePromo(promo)) return '+1 размер';
         if (isNonDiscountPromo(promo)) return 'Спец. акция';
         return promo.discountType === 'процент' ? `${promo.discount}%` : `${promo.discount} ₽`;
     }
@@ -1215,6 +1220,9 @@
     function formatPromoShortSummary(promo) {
         if (!promo) return '';
         const desc = String(promo.description || '').trim();
+        if (isUpgradePromo(promo)) {
+            return desc ? `Увеличение букета (+1 размер) - ${desc}` : 'Увеличение букета (+1 размер)';
+        }
         if (isNonDiscountPromo(promo)) {
             return desc || 'Акция без скидки';
         }
@@ -1280,7 +1288,9 @@
     async function openPromoEditorModal(opts = {}) {
         const isEdit = opts.mode === 'edit' && !!opts.promo;
         const src = isEdit ? opts.promo : null;
-        let fmt = isEdit && isNonDiscountPromo(src) ? 'action' : 'discount';
+        let fmt = isEdit
+            ? (isUpgradePromo(src) ? 'upgrade' : (isNonDiscountPromo(src) ? 'action' : 'discount'))
+            : 'discount';
         let typeManuallyChanged = isEdit;
         let isAutoTypeSwitch = false;
         const phoneBindings = (!isEdit && Array.isArray(opts.phoneBindings)) ? [...opts.phoneBindings] : [];
@@ -1322,6 +1332,7 @@
                         <h4 class="pcx-cmp-sec__title">Основное</h4>
                         <div class="pcx-cmp-seg" id="pe-fmt-seg">
                             <button type="button" class="pcx-vx-pill${fmt === 'discount' ? ' is-active' : ''}" data-pe-fmt="discount">Скидка (% или ₽)</button>
+                            <button type="button" class="pcx-vx-pill${fmt === 'upgrade' ? ' is-active' : ''}" data-pe-fmt="upgrade">Увеличение букета</button>
                             <button type="button" class="pcx-vx-pill${fmt === 'action' ? ' is-active' : ''}" data-pe-fmt="action">Акция без скидки</button>
                         </div>
                     </div>
@@ -1440,17 +1451,27 @@
 
         const syncFormatUI = () => {
             const isAction = fmt === 'action';
+            const isUpgrade = fmt === 'upgrade';
+            const hideDiscount = isAction || isUpgrade;
             modal.querySelectorAll('[data-pe-fmt]').forEach(b => b.classList.toggle('is-active', b.dataset.peFmt === fmt));
-            document.getElementById('pe-disc-wrap').style.display = isAction ? 'none' : 'flex';
-            document.getElementById('pe-dtype-wrap').style.display = isAction ? 'none' : 'flex';
+            document.getElementById('pe-disc-wrap').style.display = hideDiscount ? 'none' : 'flex';
+            document.getElementById('pe-dtype-wrap').style.display = hideDiscount ? 'none' : 'flex';
             const descLbl = document.getElementById('pe-desc-lbl');
             const descEl = document.getElementById('pe-desc');
             descLbl.textContent = isAction ? 'Описание акции *' : 'Описание (для менеджеров)';
-            descEl.placeholder = isAction ? 'Например: Увеличение букета на 31%' : 'Условия акции или комментарий';
+            descEl.placeholder = isAction
+                ? 'Например: Подарок к букету при заказе'
+                : (isUpgrade ? 'Например: Бесплатное увеличение букета до следующего размера' : 'Условия акции или комментарий');
 
             const siteHint = document.getElementById('pe-site-hint');
             if (isAction) {
                 siteHint.textContent = 'Акция без денежной скидки: сохраняется в базе и в amoCRM для менеджеров, на сайт не отправляется.';
+            } else if (isUpgrade) {
+                const t = typeEl.value;
+                const onSite = ['многоразовый', 'одноразовый', 'персонализированный'].includes(t);
+                siteHint.textContent = onSite
+                    ? 'Увеличение букета (+1 размер по цене исходного): автоматически заработает на сайте ship-shop.ru и в amoCRM.'
+                    : `Увеличение букета с типом «${t}» работает только у менеджеров в amoCRM и не действует на сайте.`;
             } else {
                 const t = typeEl.value;
                 const onSite = ['многоразовый', 'одноразовый', 'персонализированный'].includes(t);
@@ -1544,8 +1565,8 @@
             const code = document.getElementById('pe-code').value.trim().toUpperCase();
             const type = typeEl.value;
             const discountRaw = document.getElementById('pe-disc').value;
-            const discountVal = fmt === 'action' ? 0 : parseFloat(discountRaw);
-            const discountType = dtypeEl.value;
+            const discountVal = fmt === 'discount' ? parseFloat(discountRaw) : 0;
+            const discountType = fmt === 'upgrade' ? 'увеличение' : (fmt === 'action' ? 'процент' : dtypeEl.value);
             const minAmount = document.getElementById('pe-min').value;
             const expiryDate = expEl.value.trim();
             const maxUsage = document.getElementById('pe-max').value;
@@ -3032,6 +3053,7 @@
 
             if (validation.valid) {
                 const nonDiscount = isNonDiscountPromo(promo);
+                const upgradePromo = isUpgradePromo(promo);
                 const discountText = formatPromoBenefit(promo);
                 const expiryYmd = promoExpiryToYmd(promo.expiryDate);
 
@@ -3044,7 +3066,7 @@
                     `
                     : `
                         <div style="font-size: 16px; font-weight: 700; margin-bottom: 12px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif; color: #E6407A;">Промокод активен!</div>
-                        <div style="margin-bottom: 8px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;"><strong>Скидка:</strong> ${escHtml(discountText)}</div>
+                        <div style="margin-bottom: 8px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;"><strong>${upgradePromo ? 'Бонус:' : 'Скидка:'}</strong> ${escHtml(upgradePromo ? 'Увеличение букета (+1 размер)' : discountText)}</div>
                         <div style="margin-bottom: 8px; font-family: Manrope, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;"><strong>Тип:</strong> ${escHtml(promo.type)}</div>
                         <div style="margin-bottom: 8px; font-size: 13px; color: #6E6E7A;"><strong>Где работает:</strong> ${promoWorksOnSite(promo) ? 'На сайте и в amoCRM' : 'Только в amoCRM'}</div>
                     `;
@@ -8795,9 +8817,11 @@
                 return;
             }
             menu.innerHTML = list.map((p, idx) => {
-                const disc = Number(p.discount) > 0
-                    ? `-${p.discountType === 'процент' ? `${p.discount}%` : `${p.discount} ₽`}`
-                    : (!p.amoOnly && p.discount !== undefined ? 'Акция' : '');
+                const disc = isUpgradePromo(p)
+                    ? '+1 размер'
+                    : (Number(p.discount) > 0
+                        ? `-${p.discountType === 'процент' ? `${p.discount}%` : `${p.discount} ₽`}`
+                        : (!p.amoOnly && p.discount !== undefined ? 'Акция' : ''));
                 const desc = p.description ? `<span class="pcx-combo-opt__desc">${escHtml(p.description)}</span>` : '';
                 return `<button type="button" class="pcx-combo-opt" data-combo-idx="${idx}" data-combo-val="${escHtml(p.code)}">
                     <span class="pcx-combo-opt__left"><span class="pcx-combo-opt__code">${escHtml(p.code)}</span>${desc}</span>
