@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         amoCRM - Promo Codes & Bonus Manager
 // @namespace    http://tampermonkey.net/
-// @version      3.17.0
+// @version      3.18.0
 // @description  Управление промокодами, бонусными баллами, подарочными сертификатами и подписками в amoCRM: проверка, списание, аналитика кэшбека, применения промокодов и замен по флористам
 // @author       Вы
 // @match        https://*.amocrm.ru/*
@@ -964,18 +964,28 @@
 
         injectStyles();
 
-        if (document.getElementById('promo-codes-main-btn')) return;
-
-        const button = document.createElement('button');
-        button.id = 'promo-codes-main-btn';
-        button.innerHTML = `${ICONS.gift}<span>Промокоды</span>`;
-        button.onclick = async () => await openPromoModal();
-
-        ensureButtonDock().appendChild(button);
+        const dock = ensureButtonDock();
+        if (!document.getElementById('promo-codes-main-btn')) {
+            const button = document.createElement('button');
+            button.id = 'promo-codes-main-btn';
+            button.innerHTML = `${ICONS.gift}<span>Промокоды</span>`;
+            button.onclick = async () => await openPromoModal('check');
+            dock.appendChild(button);
+        }
+        if (!document.getElementById('yookassa-pay-main-btn')) {
+            const ykBtn = document.createElement('button');
+            ykBtn.id = 'yookassa-pay-main-btn';
+            ykBtn.title = 'Создать ссылку на оплату ЮKassa';
+            ykBtn.style.cssText = 'display:inline-flex;align-items:center;gap:6px;padding:8px 12px;border:none;border-radius:10px;background:#0070F3;color:#fff;font-family:Manrope,-apple-system,Segoe UI,Roboto,Arial,sans-serif;font-size:13px;font-weight:600;cursor:pointer;box-shadow:0 2px 8px rgba(0,112,243,0.28);margin-left:6px;white-space:nowrap;';
+            ykBtn.innerHTML = `<span>₽ ЮKassa</span>`;
+            ykBtn.onclick = async () => await openPromoModal('yookassa');
+            dock.appendChild(ykBtn);
+        }
     }
 
     const PROMO_TABS = [
         { key: 'check', label: 'Проверка' },
+        { key: 'yookassa', label: 'Оплата ЮKassa' },
         { key: 'list', label: 'Промокоды' },
         { key: 'bonus', label: 'Бонусы' },
         { key: 'vouchers', label: 'Подписки и сертификаты' },
@@ -1035,6 +1045,8 @@
         const content = document.getElementById('promo-modal-content');
         if (tabName === 'check') {
             renderCheckTab(content);
+        } else if (tabName === 'yookassa') {
+            renderYooKassaTab(content);
         } else if (tabName === 'list') {
             renderListTab(content);
         } else if (tabName === 'bonus') {
@@ -9919,7 +9931,184 @@
         return 0;
     }
 
-    async function openPromoModal() {
+    function formatYKRub(kop) {
+        const val = (Number(kop) || 0) / 100;
+        return val.toLocaleString('ru-RU', { minimumFractionDigits: val % 1 ? 2 : 0, maximumFractionDigits: 2 }) + ' ₽';
+    }
+
+    function formatYKTime(iso) {
+        if (!iso) return '';
+        try {
+            return new Date(iso).toLocaleString('ru-RU', {
+                timeZone: 'Europe/Samara', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'
+            });
+        } catch (e) {
+            return String(iso).slice(0, 16).replace('T', ' ');
+        }
+    }
+
+    function ykStatusBadge(status) {
+        if (status === 'succeeded') {
+            return '<span style="display:inline-block;padding:2px 8px;border-radius:999px;background:#E6F4EC;color:#1E6B44;font-size:12px;font-weight:600;">Оплачен</span>';
+        }
+        if (status === 'canceled') {
+            return '<span style="display:inline-block;padding:2px 8px;border-radius:999px;background:#FBECEC;color:#A12A2A;font-size:12px;font-weight:600;">Отменён</span>';
+        }
+        return '<span style="display:inline-block;padding:2px 8px;border-radius:999px;background:#EEF3FF;color:#1D4ED8;font-size:12px;font-weight:600;">Ожидает оплаты</span>';
+    }
+
+    async function renderYooKassaTab(container) {
+        const leadId = getCurrentLeadId();
+        if (!leadId) {
+            container.innerHTML = '<div style="padding:20px;color:#6B6B76;font-family:Manrope,-apple-system,Segoe UI,Roboto,Arial,sans-serif;">Откройте карточку сделки, чтобы создать ссылку на оплату ЮKassa.</div>';
+            return;
+        }
+        const initialBudget = getLeadBudget();
+        const initialPhone = getContactPhoneFromPage() || '';
+        container.innerHTML = `
+            <div style="font-family:Manrope,-apple-system,'Segoe UI',Roboto,Arial,sans-serif;max-width:680px;">
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:14px;">
+                    <div>
+                        <label style="display:block;margin-bottom:6px;font-weight:600;color:#16161A;font-size:13px;">Сумма к оплате, ₽</label>
+                        <input type="number" id="yk-amount-input" step="0.01" min="1" value="${initialBudget > 0 ? escHtml(initialBudget) : ''}" placeholder="Например, 3500"
+                            style="width:100%;padding:11px 12px;border:1px solid #D9D9E2;border-radius:10px;font-size:16px;font-weight:600;box-sizing:border-box;">
+                    </div>
+                    <div>
+                        <label style="display:block;margin-bottom:6px;font-weight:600;color:#16161A;font-size:13px;">Телефон для чека 54-ФЗ</label>
+                        <input type="text" id="yk-phone-input" value="${escHtml(initialPhone)}" placeholder="+7 999 123-45-67"
+                            style="width:100%;padding:11px 12px;border:1px solid #D9D9E2;border-radius:10px;font-size:14px;box-sizing:border-box;">
+                    </div>
+                </div>
+                <div style="display:flex;gap:10px;align-items:center;margin-bottom:16px;flex-wrap:wrap;">
+                    <button id="yk-create-btn" type="button"
+                        style="padding:11px 18px;border:none;border-radius:10px;background:#0070F3;color:#fff;font-size:14px;font-weight:600;cursor:pointer;">
+                        Создать ссылку на оплату
+                    </button>
+                    <button id="yk-refresh-btn" type="button"
+                        style="padding:10px 14px;border:1px solid #D9D9E2;border-radius:10px;background:#fff;color:#16161A;font-size:13px;font-weight:500;cursor:pointer;">
+                        Обновить статусы
+                    </button>
+                    <span id="yk-summary" style="font-size:12px;color:#6B6B76;"></span>
+                </div>
+                <div id="yk-result" style="display:none;margin-bottom:16px;padding:14px;border-radius:12px;border:1px solid #B7D5FF;background:#F2F7FF;"></div>
+                <div id="yk-error" style="display:none;margin-bottom:16px;padding:12px;border-radius:10px;border:1px solid #F5C6CB;background:#FBECEC;color:#721C24;font-size:13px;"></div>
+                <div>
+                    <div style="font-size:13px;font-weight:600;color:#16161A;margin-bottom:8px;">Ссылки по этой сделке</div>
+                    <div id="yk-history" style="font-size:13px;color:#6B6B76;">Загрузка...</div>
+                </div>
+            </div>
+        `;
+
+        const amountInput = document.getElementById('yk-amount-input');
+        const phoneInput = document.getElementById('yk-phone-input');
+        const createBtn = document.getElementById('yk-create-btn');
+        const refreshBtn = document.getElementById('yk-refresh-btn');
+        const resultBox = document.getElementById('yk-result');
+        const errorBox = document.getElementById('yk-error');
+        const historyBox = document.getElementById('yk-history');
+        const summaryBox = document.getElementById('yk-summary');
+
+        const showResultLink = (p, reused) => {
+            if (!p || !p.confirmation_url) return;
+            resultBox.style.display = 'block';
+            resultBox.innerHTML = `
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+                    <strong style="font-size:14px;color:#16161A;">${reused ? 'Найдена активная ссылка' : 'Ссылка готова'} - ${escHtml(formatYKRub(p.amount_kop))}</strong>
+                    ${ykStatusBadge(p.status)}
+                </div>
+                <div style="display:flex;gap:8px;align-items:center;">
+                    <input type="text" readonly value="${escHtml(p.confirmation_url)}" id="yk-ready-url"
+                        style="flex:1;padding:9px 10px;border:1px solid #C7DBF8;border-radius:8px;background:#fff;font-size:13px;color:#16161A;">
+                    <button type="button" id="yk-copy-ready-btn"
+                        style="padding:9px 14px;border:none;border-radius:8px;background:#16161A;color:#fff;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;">
+                        Скопировать
+                    </button>
+                </div>
+                <div style="font-size:11px;color:#5B6B82;margin-top:6px;">Записана в поле сделки «Ссылка на оплату ЮKassa» и в примечание. Оплата проверяется автоматически.</div>
+            `;
+            document.getElementById('yk-copy-ready-btn').onclick = () => vxCopy(p.confirmation_url);
+        };
+
+        const renderHistory = (data) => {
+            if (!data) return;
+            if (!amountInput.value && data.budget_kop > 0) {
+                amountInput.value = String(data.budget_kop / 100);
+            }
+            if (!phoneInput.value && data.phone) {
+                phoneInput.value = '+' + String(data.phone).replace(/^\+/, '');
+            }
+            const paidText = data.total_paid_kop > 0 ? `Оплачено: ${formatYKRub(data.total_paid_kop)}` : 'Оплат пока нет';
+            summaryBox.textContent = paidText + (data.budget_kop > 0 ? ` / бюджет ${formatYKRub(data.budget_kop)}` : '');
+            const list = Array.isArray(data.payments) ? data.payments : [];
+            if (!list.length) {
+                historyBox.innerHTML = '<div style="padding:10px 0;color:#8E8E9A;">Ссылок ЮKassa по этой сделке ещё не было.</div>';
+                return;
+            }
+            historyBox.innerHTML = list.map((p, idx) => `
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid #ECECF2;border-radius:10px;margin-bottom:8px;background:#fff;">
+                    <div style="min-width:0;">
+                        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                            <strong style="color:#16161A;">${escHtml(formatYKRub(p.amount_kop))}</strong>
+                            ${ykStatusBadge(p.status)}
+                            <span style="font-size:11px;color:#6B6B76;background:#F3F3F7;padding:2px 6px;border-radius:6px;">${p.source === 'manual' ? (p.actor ? escHtml(p.actor) : 'Ручная') : p.source === 'watchdog' ? 'Сторож' : 'Авто'}</span>
+                        </div>
+                        <div style="font-size:11px;color:#8E8E9A;margin-top:3px;">${escHtml(formatYKTime(p.paid_at || p.created_at))}</div>
+                    </div>
+                    ${p.confirmation_url ? `<button type="button" data-yk-copy="${idx}" style="padding:6px 10px;border:1px solid #D9D9E2;border-radius:8px;background:#fff;color:#16161A;font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap;">Копировать</button>` : ''}
+                </div>
+            `).join('');
+            historyBox.querySelectorAll('[data-yk-copy]').forEach(btn => {
+                btn.onclick = () => {
+                    const p = list[parseInt(btn.getAttribute('data-yk-copy'), 10)];
+                    if (p && p.confirmation_url) vxCopy(p.confirmation_url);
+                };
+            });
+        };
+
+        const loadState = async () => {
+            errorBox.style.display = 'none';
+            try {
+                const data = await loyaltyRequest('GET', `/api/v1/yookassa/leads/${leadId}`);
+                renderHistory(data);
+            } catch (err) {
+                historyBox.innerHTML = '';
+                errorBox.style.display = 'block';
+                errorBox.textContent = err.message || 'Не удалось загрузить ссылки ЮKassa';
+            }
+        };
+
+        refreshBtn.onclick = loadState;
+        createBtn.onclick = async () => {
+            errorBox.style.display = 'none';
+            const kop = rubToKop(amountInput.value);
+            if (!isFinite(kop) || kop < 100) {
+                errorBox.style.display = 'block';
+                errorBox.textContent = 'Введите сумму не меньше 1 ₽';
+                return;
+            }
+            createBtn.disabled = true;
+            createBtn.textContent = 'Создаём...';
+            try {
+                const res = await loyaltyRequest('POST', `/api/v1/yookassa/leads/${leadId}/link`, {
+                    amount_kop: kop,
+                    phone: phoneInput.value.trim(),
+                    actor: getCurrentManagerName()
+                });
+                showResultLink(res.payment, res.reused);
+                await loadState();
+            } catch (err) {
+                errorBox.style.display = 'block';
+                errorBox.textContent = err.message || 'Не удалось создать ссылку ЮKassa';
+            } finally {
+                createBtn.disabled = false;
+                createBtn.textContent = 'Создать ссылку на оплату';
+            }
+        };
+
+        await loadState();
+    }
+
+    async function openPromoModal(initialTab = 'check') {
         let overlay = document.getElementById('promo-codes-overlay');
 
         if (!overlay) {
@@ -9929,7 +10118,7 @@
 
         currentLeadBudget = getLeadBudget();
         overlay.style.display = 'block';
-        switchTab('check');
+        switchTab(initialTab);
         if (!loyaltyMe) {
             loadLoyaltyMe().catch(() => null);
         }
