@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         amoCRM - Promo Codes & Bonus Manager
 // @namespace    http://tampermonkey.net/
-// @version      3.18.0
+// @version      3.18.1
 // @description  Управление промокодами, бонусными баллами, подарочными сертификатами и подписками в amoCRM: проверка, списание, аналитика кэшбека, применения промокодов и замен по флористам
 // @author       Вы
 // @match        https://*.amocrm.ru/*
@@ -9966,7 +9966,7 @@
         const initialBudget = getLeadBudget();
         const initialPhone = getContactPhoneFromPage() || '';
         container.innerHTML = `
-            <div style="font-family:Manrope,-apple-system,'Segoe UI',Roboto,Arial,sans-serif;max-width:680px;">
+            <div style="font-family:Manrope,-apple-system,'Segoe UI',Roboto,Arial,sans-serif;max-width:680px;margin:0 auto;">
                 <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:14px;">
                     <div>
                         <label style="display:block;margin-bottom:6px;font-weight:600;color:#16161A;font-size:13px;">Сумма к оплате, ₽</label>
