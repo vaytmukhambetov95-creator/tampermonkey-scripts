@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         amoCRM - Promo Codes & Bonus Manager
 // @namespace    http://tampermonkey.net/
-// @version      3.18.2
+// @version      3.18.3
 // @description  Управление промокодами, бонусными баллами, подарочными сертификатами и подписками в amoCRM: проверка, списание, аналитика кэшбека, применения промокодов и замен по флористам
 // @author       Вы
 // @match        https://*.amocrm.ru/*
@@ -316,7 +316,7 @@
             }
             #promo-codes-main-btn:hover { background: var(--pcx-accent-hover); box-shadow: 0 8px 24px rgba(230, 64, 122, 0.34); }
             #yookassa-pay-main-btn {
-                order: 3;
+                order: 0;
                 min-width: 152px;
                 justify-content: center;
                 display: inline-flex;
@@ -993,7 +993,8 @@
         if (isNaN(x)) x = window.innerWidth - width - margin;
         if (isNaN(y)) y = window.innerHeight - height - margin;
         x = Math.min(Math.max(x, 0), Math.max(0, window.innerWidth - width - margin));
-        y = Math.min(Math.max(y, 0), Math.max(0, window.innerHeight - height - margin));
+        const bottomMargin = x >= window.innerWidth - width - 120 ? 96 : margin;
+        y = Math.min(Math.max(y, 0), Math.max(0, window.innerHeight - height - bottomMargin));
         dock.style.left = `${x}px`;
         dock.style.top = `${y}px`;
     }
