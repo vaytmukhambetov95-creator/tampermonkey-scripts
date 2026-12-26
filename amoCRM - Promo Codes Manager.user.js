@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         amoCRM - Promo Codes & Bonus Manager
 // @namespace    http://tampermonkey.net/
-// @version      3.18.1
+// @version      3.18.2
 // @description  Управление промокодами, бонусными баллами, подарочными сертификатами и подписками в amoCRM: проверка, списание, аналитика кэшбека, применения промокодов и замен по флористам
 // @author       Вы
 // @match        https://*.amocrm.ru/*
@@ -315,6 +315,30 @@
                 transition: background 0.15s ease, box-shadow 0.15s ease;
             }
             #promo-codes-main-btn:hover { background: var(--pcx-accent-hover); box-shadow: 0 8px 24px rgba(230, 64, 122, 0.34); }
+            #yookassa-pay-main-btn {
+                order: 3;
+                min-width: 152px;
+                justify-content: center;
+                display: inline-flex;
+                align-items: center;
+                gap: 8px;
+                height: 40px;
+                padding: 0 18px;
+                margin: 0;
+                border: none;
+                border-radius: 12px;
+                background: #0070F3;
+                color: #fff;
+                font-family: ${FONT_FAMILY};
+                font-size: 14px;
+                font-weight: 600;
+                letter-spacing: -0.01em;
+                cursor: pointer;
+                box-shadow: 0 6px 20px rgba(0, 112, 243, 0.28);
+                white-space: nowrap;
+                transition: background 0.15s ease, box-shadow 0.15s ease;
+            }
+            #yookassa-pay-main-btn:hover { background: #005CD1; box-shadow: 0 8px 24px rgba(0, 112, 243, 0.34); }
 
             /* Общая типографика внутри окон скрипта */
             #promo-codes-overlay, #promo-codes-overlay *,
@@ -959,6 +983,21 @@
         return dock;
     }
 
+    function clampDockToViewport(dock) {
+        if (!dock) return;
+        const margin = 20;
+        const width = dock.offsetWidth || 152;
+        const height = dock.offsetHeight || 140;
+        let x = parseFloat(dock.style.left);
+        let y = parseFloat(dock.style.top);
+        if (isNaN(x)) x = window.innerWidth - width - margin;
+        if (isNaN(y)) y = window.innerHeight - height - margin;
+        x = Math.min(Math.max(x, 0), Math.max(0, window.innerWidth - width - margin));
+        y = Math.min(Math.max(y, 0), Math.max(0, window.innerHeight - height - margin));
+        dock.style.left = `${x}px`;
+        dock.style.top = `${y}px`;
+    }
+
     function createPromoButton() {
         if (!window.location.href.includes('/leads/detail/')) return;
 
@@ -976,11 +1015,15 @@
             const ykBtn = document.createElement('button');
             ykBtn.id = 'yookassa-pay-main-btn';
             ykBtn.title = 'Создать ссылку на оплату ЮKassa';
-            ykBtn.style.cssText = 'display:inline-flex;align-items:center;gap:6px;padding:8px 12px;border:none;border-radius:10px;background:#0070F3;color:#fff;font-family:Manrope,-apple-system,Segoe UI,Roboto,Arial,sans-serif;font-size:13px;font-weight:600;cursor:pointer;box-shadow:0 2px 8px rgba(0,112,243,0.28);margin-left:6px;white-space:nowrap;';
             ykBtn.innerHTML = `<span>₽ ЮKassa</span>`;
             ykBtn.onclick = async () => await openPromoModal('yookassa');
             dock.appendChild(ykBtn);
         }
+        if (!dock.dataset.ykResizeObserved && typeof ResizeObserver !== 'undefined') {
+            dock.dataset.ykResizeObserved = '1';
+            new ResizeObserver(() => clampDockToViewport(dock)).observe(dock);
+        }
+        requestAnimationFrame(() => clampDockToViewport(dock));
     }
 
     const PROMO_TABS = [
@@ -10211,6 +10254,8 @@
             lastUrl = url;
             const oldButton = document.getElementById('promo-codes-main-btn');
             if (oldButton) oldButton.remove();
+            const oldYKButton = document.getElementById('yookassa-pay-main-btn');
+            if (oldYKButton) oldYKButton.remove();
             setTimeout(createPromoButton, 1000);
             // Плашка о сертификатах относится к прошлой сделке - убираем и проверяем заново
             vxAlertSeq++;
